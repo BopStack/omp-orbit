@@ -1,0 +1,43 @@
+{
+	"compilerOptions": {
+		"strict": true,
+		"verbatimModuleSyntax": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"moduleResolution": "bundler",
+		"module": "ESNext",
+		"target": "ES2022",
+		"allowImportingTsExtensions": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		"types": ["bun"],
+		"plugins": [
+			{
+				"name": "@effect/language-service",
+				"diagnostics": true,
+				"noExternal": true,
+				"diagnosticSeverity": {
+					"anyUnknownInErrorContext": "error",
+					"globalErrorInEffectCatch": "error",
+					"globalErrorInEffectFailure": "error",
+					"unknownInEffectCatch": "error",
+					"unsafeEffectTypeAssertion": "error",
+					"floatingEffect": "error",
+					"effectInVoidSuccess": "error",
+					"promiseInEffectSuccess": "error",
+					"lazyPromiseInEffectSync": "error",
+					"returnEffectInGen": "error",
+					"runEffectInsideEffect": "error",
+					"tryCatchInEffectGen": "error",
+					"missingReturnYieldStar": "error",
+					"missingStarInYieldEffectGen": "error",
+					"leakingRequirements": "warning",
+					"strictEffectProvide": "warning"
+				}
+			}
+		]
+	},
+	"include": ["src", "scripts", "*.ts"]
+}

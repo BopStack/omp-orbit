@@ -1,0 +1,45 @@
+{
+	"name": "omp-orbit",
+	"version": "0.1.0",
+	"private": false,
+	"description": "Oh My Pi extension for Orbit: one `orbit` tool with every Orbit MCP op, and the `orbit://` URL scheme.",
+	"license": "MIT",
+	"type": "module",
+	"packageManager": "bun@1.4.0",
+	"omp": {
+		"extensions": ["./src/extension.ts"]
+	},
+	"exports": {
+		".": "./src/extension.ts"
+	},
+	"files": ["src", "scripts", "README.md", "LICENSE"],
+	"scripts": {
+		"prepare": "effect-tsrs patch --oxlint",
+		"format": "biome format --write .",
+		"format:check": "biome format .",
+		"lint": "oxlint -c oxlint.config.ts --type-aware .",
+		"typecheck": "effect-tsrs diagnostics --project tsconfig.json --type-check --format text --strict",
+		"test": "bun --bun vitest run",
+		"check": "bun run format:check && bun run lint && bun run typecheck && bun run test",
+		"catalog:sync": "bun scripts/catalog-sync.ts"
+	},
+	"dependencies": {
+		"effect": "4.0.0-rc.116"
+	},
+	"peerDependencies": {
+		"@oh-my-pi/pi-coding-agent": ">=19.4.1"
+	},
+	"devDependencies": {
+		"@oh-my-pi/pi-coding-agent": "19.4.4",
+		"@biomejs/biome": "2.5.14",
+		"@effect/vitest": "4.0.0-rc.116",
+		"@enfect/oxlint": "0.9.0",
+		"@types/bun": "1.4.2",
+		"@yielded/effect-tsrs": "0.2.3",
+		"oxlint": "1.89.0",
+		"oxlint-tsgolint": "7.0.2005",
+		"riteway": "9.3.0",
+		"typescript": "7.0.2",
+		"vitest": "4.1.11"
+	}
+}
