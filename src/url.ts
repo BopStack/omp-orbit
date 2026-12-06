@@ -76,10 +76,13 @@ export const parseOrbitUrl = (href: string): ParsedOrbitUrl => {
 	} catch {
 		return fail(`Not an orbit:// URL: ${href}`);
 	}
-	if (url.protocol !== "orbit:") return fail(`Not an orbit:// URL: ${href}`);
+	if (url.protocol !== "orbit:" || !url.href.startsWith("orbit://"))
+		return fail(`Not an orbit:// URL: ${href}`);
 
+	const rawSegments = url.pathname === "" ? [] : url.pathname.slice(1).split("/");
+	if (rawSegments.some((raw) => raw === "")) return fail(`Empty path segment in ${href}`);
 	const segments: string[] = [];
-	for (const raw of url.pathname.split("/").filter((segment) => segment !== "")) {
+	for (const raw of rawSegments) {
 		const segment = decodeSegment(raw);
 		if (segment === undefined) return fail(`Malformed path segment in ${href}`);
 		segments.push(segment);
@@ -128,16 +131,10 @@ export const parseOrbitUrl = (href: string): ParsedOrbitUrl => {
 		return { ok: true, route: { kind: "docs", project: params.get("project") ?? undefined } };
 	}
 	if (host === "doc" && segments.length === 1) {
-		const id = segments[0] ?? "";
-		return id === ""
-			? fail("orbit://doc/<id> needs an id.")
-			: { ok: true, route: { kind: "doc", id } };
+		return { ok: true, route: { kind: "doc", id: segments[0] ?? "" } };
 	}
 	if (host === "db" && segments.length === 1) {
-		const id = segments[0] ?? "";
-		return id === ""
-			? fail("orbit://db/<id> needs an id.")
-			: { ok: true, route: { kind: "database", id } };
+		return { ok: true, route: { kind: "database", id: segments[0] ?? "" } };
 	}
 	if (host === "db" && segments.length === 2 && segments[1] === "rows") {
 		const limit = limitParam(params, 50);

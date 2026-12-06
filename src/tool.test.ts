@@ -1,6 +1,10 @@
 import { describe, it } from "vitest";
 import { assert } from "riteway/vitest";
+import type { Layer } from "effect";
+import type { HttpClient } from "effect/unstable/http";
 import { catalog } from "./catalog.ts";
+import { createOrbitRuntime } from "./clients.ts";
+import type { Env } from "./json.ts";
 import {
 	executeOrbit,
 	orbitDescription,
@@ -27,6 +31,23 @@ const okTools = (reply: FakeToolReply = { text: "{}" }) => ({
 	get_me: () => reply,
 });
 
+const executeWith = async (
+	params: unknown,
+	options: {
+		readonly cwd: string;
+		readonly env: Env;
+		readonly layer: Layer.Layer<HttpClient.HttpClient>;
+		readonly signal?: AbortSignal;
+	},
+) => {
+	const runtime = createOrbitRuntime({ env: options.env, layer: options.layer });
+	try {
+		return await executeOrbit(params, { cwd: options.cwd, runtime, signal: options.signal });
+	} finally {
+		await runtime.dispose();
+	}
+};
+
 const run = async (
 	params: unknown,
 	options: {
@@ -37,7 +58,7 @@ const run = async (
 ) => {
 	const fake = fakeHttp(orbitResponder({ tools: okTools(options.reply), status: options.status }));
 	const cwd = await makeTree({});
-	const result = await executeOrbit(params, { cwd, env: options.env ?? env, layer: fake.layer });
+	const result = await executeWith(params, { cwd, env: options.env ?? env, layer: fake.layer });
 	return { result, requests: fake.requests };
 };
 
@@ -47,7 +68,9 @@ const textOf = (result: {
 
 describe("orbit tool definition", () => {
 	it("AC-4.1 given the definition: should be named orbit, labelled Orbit and discoverable", () => {
-		const definition = orbitToolDefinition();
+		const definition = orbitToolDefinition({
+			runtime: createOrbitRuntime({ env: EMPTY_ENV, layer: fakeHttp(orbitResponder()).layer }),
+		});
 		assert({
 			given: "orbitToolDefinition()",
 			should: "name the tool orbit, label it Orbit and load it discoverable",
@@ -173,7 +196,7 @@ describe("executeOrbit() dispatch", () => {
 
 	it("AC-5.5 given config, auth, rpc and tool failures: should return isError text results and never reject", async () => {
 		const cwd = await makeTree({});
-		const noToken = await executeOrbit(
+		const noToken = await executeWith(
 			{ op: "get_me" },
 			{ cwd, env: EMPTY_ENV, layer: fakeHttp(orbitResponder()).layer },
 		);
@@ -182,7 +205,7 @@ describe("executeOrbit() dispatch", () => {
 			{ op: "get_task", task_id: "X" },
 			{ reply: { text: "gone", isError: true } },
 		);
-		const rpcFailure = await executeOrbit(
+		const rpcFailure = await executeWith(
 			{ op: "list_projects" },
 			{
 				cwd,
@@ -287,7 +310,7 @@ describe("executeOrbit() dispatch", () => {
 			{ op: "get_task", task_id: "X" },
 			{ reply: { text: `denied ${TOKEN}`, isError: true } },
 		);
-		const rpcFailure = await executeOrbit(
+		const rpcFailure = await executeWith(
 			{ op: "list_projects" },
 			{
 				cwd,
@@ -299,7 +322,7 @@ describe("executeOrbit() dispatch", () => {
 				).layer,
 			},
 		);
-		const serverFailure = await executeOrbit(
+		const serverFailure = await executeWith(
 			{ op: "list_projects" },
 			{
 				cwd,
@@ -328,7 +351,7 @@ describe("executeOrbit() dispatch", () => {
 			return new Response("");
 		});
 		const cwd = await makeTree({});
-		const result = await executeOrbit(
+		const result = await executeWith(
 			{ op: "get_me" },
 			{ cwd, env, layer: fake.layer, signal: controller.signal },
 		);

@@ -5,13 +5,15 @@ import { describe } from "vitest";
 import { DEFAULT_ORBIT_URL, parseDotEnv, resolveConfig } from "./config.ts";
 import { EMPTY_ENV, makeTree, TOKEN } from "./test-support.ts";
 
+const CWD = await makeTree({});
+
 describe("resolveConfig()", () => {
 	it.effect(
 		"AC-1.1 given ORBIT_TOKEN and ORBIT_URL in the environment: should use them and trim the trailing slash",
 		() =>
 			Effect.gen(function* () {
 				const config = yield* resolveConfig({
-					cwd: "/tmp",
+					cwd: CWD,
 					env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: "https://env.example/" },
 				});
 				assert({
@@ -25,7 +27,7 @@ describe("resolveConfig()", () => {
 
 	it.effect("AC-1.1 given an environment token and no ORBIT_URL: should default the URL", () =>
 		Effect.gen(function* () {
-			const config = yield* resolveConfig({ cwd: "/tmp", env: { ORBIT_TOKEN: TOKEN } });
+			const config = yield* resolveConfig({ cwd: CWD, env: { ORBIT_TOKEN: TOKEN } });
 			assert({
 				given: "an environment token and no ORBIT_URL",
 				should: "default the URL to https://orbit.bop.lat",
@@ -118,7 +120,7 @@ describe("resolveConfig()", () => {
 		Effect.gen(function* () {
 			const error = yield* Effect.flip(
 				resolveConfig({
-					cwd: "/tmp",
+					cwd: CWD,
 					env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: "http://orbit.example" },
 				}),
 			);
@@ -144,7 +146,7 @@ describe("resolveConfig()", () => {
 				const accepted: string[] = [];
 				for (const url of urls) {
 					const config = yield* resolveConfig({
-						cwd: "/tmp",
+						cwd: CWD,
 						env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: url },
 					});
 					accepted.push(config.url);
@@ -166,7 +168,7 @@ describe("resolveConfig()", () => {
 				const tags: string[] = [];
 				for (const url of bad) {
 					const error = yield* Effect.flip(
-						resolveConfig({ cwd: "/tmp", env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: url } }),
+						resolveConfig({ cwd: CWD, env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: url } }),
 					);
 					tags.push(error._tag);
 				}
@@ -185,7 +187,7 @@ describe("resolveConfig()", () => {
 			Effect.gen(function* () {
 				const error = yield* Effect.flip(
 					resolveConfig({
-						cwd: "/tmp",
+						cwd: CWD,
 						env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: "ftp://orbit.example" },
 					}),
 				);
@@ -203,7 +205,7 @@ describe("resolveConfig()", () => {
 		() =>
 			Effect.gen(function* () {
 				const config = yield* resolveConfig({
-					cwd: "/tmp",
+					cwd: CWD,
 					env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: "https://orbit.example/?token=x#frag" },
 				});
 				assert({

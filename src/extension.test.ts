@@ -3,7 +3,19 @@ import * as typebox from "@oh-my-pi/omptype/typebox";
 import { describe, it, vi } from "vitest";
 import { assert } from "riteway/vitest";
 import extension, { registerOrbit } from "./extension.ts";
-import { BASE_URL, fakeHttp, orbitResponder, TOKEN } from "./test-support.ts";
+import { BASE_URL, fakeHttp, makeTree, orbitResponder, TOKEN } from "./test-support.ts";
+
+// The default export registers the scheme through omp's global router; this fake keeps that out of the tests.
+const schemeRegistrations = vi.hoisted(() => [] as Array<{ readonly scheme: string }>);
+vi.mock("@oh-my-pi/pi-coding-agent/internal-urls", () => ({
+	InternalUrlRouter: {
+		instance: () => ({
+			register: (handler: { readonly scheme: string }) => {
+				schemeRegistrations.push(handler);
+			},
+		}),
+	},
+}));
 
 type Host = Pick<ExtensionAPI, "registerTool" | "typebox">;
 type Tool = Parameters<Host["registerTool"]>[0];
@@ -87,15 +99,24 @@ describe("registerOrbit()", () => {
 		});
 	});
 
-	it("AC-4.1 given the default export: should be the extension function that registers the tool", () => {
+	it("AC-4.1 given the default export: should be the extension function that registers the tool", async () => {
 		const { pi, tools } = fakePi();
-		extension(pi as Parameters<typeof extension>[0]);
-		assert({
-			given: "the default export of extension.ts called with a fake pi host",
-			should: "register the orbit tool synchronously",
-			actual: tools.map((tool) => tool.name),
-			expected: ["orbit"],
-		});
+		const cwd = await makeTree({});
+		const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+		try {
+			extension(pi as Parameters<typeof extension>[0]);
+			assert({
+				given: "the default export of extension.ts called with a fake pi host",
+				should: "register the orbit tool synchronously",
+				actual: tools.map((tool) => tool.name),
+				expected: ["orbit"],
+			});
+			await vi.waitFor(() => {
+				if (schemeRegistrations.length !== 1) throw new Error("orbit:// not registered yet");
+			});
+		} finally {
+			cwdSpy.mockRestore();
+		}
 	});
 
 	it("AC-7.1 given a registration with an HTTP layer available: should send no request while registering", async () => {

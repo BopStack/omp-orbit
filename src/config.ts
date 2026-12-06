@@ -1,6 +1,7 @@
-import { Context, Effect, Layer, Redacted } from "effect";
+import { Context, Effect, Redacted } from "effect";
 import { dirname, join, resolve } from "node:path";
 import { OrbitConfigError } from "./errors.ts";
+import { type Env } from "./json.ts";
 
 export const DEFAULT_ORBIT_URL = "https://orbit.bop.lat";
 
@@ -14,11 +15,10 @@ export interface OrbitConfigValue {
 	readonly source: string;
 }
 
+/** The connection the current call resolved. Provided per call with the session's OrbitMcp. */
 export class OrbitConfig extends Context.Service<OrbitConfig, OrbitConfigValue>()(
 	"omp-orbit/OrbitConfig",
 ) {}
-
-type Env = Readonly<Record<string, string | undefined>>;
 
 const nonEmpty = (value: string | undefined): string | undefined => {
 	const trimmed = value?.trim();
@@ -48,7 +48,10 @@ export const parseDotEnv = (text: string): Readonly<Record<string, string>> => {
 	return values;
 };
 
-/** https is always allowed; http only for loopback hosts. Returns the URL without trailing slashes. */
+/**
+ * https is always allowed; http only for loopback hosts. Returns the origin and path only: credentials,
+ * query and fragment are dropped, and trailing slashes are removed.
+ */
 export const checkOrbitUrl = Effect.fn("config.checkOrbitUrl")(function* (raw: string) {
 	const url = yield* Effect.try({
 		try: () => new URL(raw),
@@ -56,7 +59,7 @@ export const checkOrbitUrl = Effect.fn("config.checkOrbitUrl")(function* (raw: s
 	});
 	const loopback = LOCAL_HOSTS.includes(url.hostname);
 	if (url.protocol === "https:" || (url.protocol === "http:" && loopback)) {
-		return raw.replace(/\/+$/, "");
+		return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 	}
 	return yield* new OrbitConfigError({
 		message: `ORBIT_URL must be https://, or http:// for localhost, 127.0.0.1 or [::1]; got "${raw}".`,
@@ -122,7 +125,3 @@ export const resolveConfig = Effect.fn("config.resolveConfig")(function* (option
 			`file in ${resolve(options.cwd)} or one of its parent directories (searched from ${resolve(options.cwd)}).`,
 	});
 });
-
-/** Provides OrbitConfig resolved for `cwd` (and the environment, by default). */
-export const orbitConfigLayer = (options: { readonly cwd: string; readonly env?: Env }) =>
-	Layer.effect(OrbitConfig, resolveConfig(options));

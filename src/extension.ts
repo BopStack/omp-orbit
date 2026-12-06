@@ -1,10 +1,10 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { Layer } from "effect";
-import { FetchHttpClient, type HttpClient } from "effect/unstable/http";
+import type { HttpClient } from "effect/unstable/http";
+import { createOrbitRuntime } from "./clients.ts";
+import type { Env } from "./json.ts";
 import { createOrbitHandler } from "./protocol.ts";
 import { orbitToolDefinition } from "./tool.ts";
-
-type Env = Readonly<Record<string, string | undefined>>;
 
 /** The part of `@oh-my-pi/pi-coding-agent/internal-urls` this extension uses. */
 export interface InternalUrlsModule {
@@ -38,15 +38,12 @@ export const registerOrbit = async (
 	pi: OrbitHost,
 	options: RegisterOptions = {},
 ): Promise<void> => {
-	const definition = orbitToolDefinition({ env: options.env, layer: options.layer });
+	const runtime = createOrbitRuntime({ env: options.env, layer: options.layer });
+	const definition = orbitToolDefinition({ runtime });
 	pi.registerTool({ ...definition, parameters: pi.typebox.Type.Unsafe(definition.parameters) });
 	try {
 		const { InternalUrlRouter } = await (options.importInternalUrls ?? defaultImport)();
-		const handler = await createOrbitHandler({
-			layer: options.layer ?? FetchHttpClient.layer,
-			env: options.env,
-			fallbackCwd: options.fallbackCwd,
-		});
+		const handler = await createOrbitHandler({ runtime, fallbackCwd: options.fallbackCwd });
 		InternalUrlRouter.instance().register(handler);
 	} catch (error) {
 		console.warn(

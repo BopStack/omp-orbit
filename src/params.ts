@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { catalog } from "./catalog.ts";
+import { isRecord } from "./json.ts";
 import type { CatalogTool, JsonObject } from "./catalog-render.ts";
 
 export const HELP_OP = "help";
@@ -10,7 +11,6 @@ export const OP_NAMES: ReadonlyArray<string> = catalog.map((tool) => tool.name);
 export const findTool = (name: string): CatalogTool | undefined =>
 	catalog.find((tool) => tool.name === name);
 
-const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 const isStringArray = Schema.is(Schema.Array(Schema.String));
 
 const recordOf = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
@@ -53,7 +53,9 @@ export const checkArgs = (op: string, input: Readonly<Record<string, unknown>>):
 	}
 	const { properties, required } = paramsOf(tool);
 	const declared = Object.keys(properties);
-	const given = Object.keys(input).filter((key) => key !== "op" && input[key] !== undefined);
+	const given = Object.keys(input).filter(
+		(key) => key !== "op" && key !== "about" && input[key] !== undefined,
+	);
 	const unexpected = given.filter((key) => !declared.includes(key));
 	if (unexpected.length > 0) {
 		return {

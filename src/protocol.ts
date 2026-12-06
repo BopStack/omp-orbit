@@ -1,13 +1,14 @@
-import { Effect, Layer, Schema } from "effect";
-import { HttpClient } from "effect/unstable/http";
+import { Effect, Schema } from "effect";
 import type {
 	InternalResource,
 	InternalUrl,
 	ResolveContext,
 } from "@oh-my-pi/pi-coding-agent/internal-urls";
-import { resolveConfig } from "./config.ts";
+import { OrbitClients, type OrbitRuntime, withSession } from "./clients.ts";
+import { OrbitConfig } from "./config.ts";
 import { type OrbitError, OrbitHttpError, OrbitInputError } from "./errors.ts";
-import { type OrbitMcpShape, orbitMcpFor } from "./mcp.ts";
+import { parseJson } from "./json.ts";
+import { OrbitMcp, type ToolOutcome } from "./mcp.ts";
 import { type OrbitRoute, parseOrbitUrl, USAGE } from "./url.ts";
 import {
 	renderDatabase,
@@ -25,13 +26,13 @@ import {
 
 export const SCHEME = "orbit";
 
-type Env = Readonly<Record<string, string | undefined>>;
+/** Upper bounds for paged lookups: pages followed, and comments kept. */
+const MAX_PAGES = 20;
+const COMMENT_LIMIT = 200;
 
 export interface OrbitHandlerOptions {
-	/** HTTP layer; the production default is the fetch client, tests inject a fake. */
-	readonly layer: Layer.Layer<HttpClient.HttpClient>;
-	/** Environment for the token lookup; defaults to the process environment. */
-	readonly env?: Env;
+	/** The extension's runtime: its services and the MCP clients they share. */
+	readonly runtime: OrbitRuntime;
 	/** Directory used when a resolve carries no cwd. */
 	readonly fallbackCwd?: () => string;
 }
@@ -57,10 +58,7 @@ interface View {
 	readonly notes?: ReadonlyArray<string>;
 }
 
-interface ViewContext {
-	readonly mcp: OrbitMcpShape;
-	readonly baseUrl: string;
-}
+type ViewEffect = Effect.Effect<View, OrbitError, OrbitMcp | OrbitConfig>;
 
 const INDEX = [
 	"# orbit://",
@@ -99,12 +97,12 @@ const TaskSchema = Schema.Struct({
 	parent_task_id: NullableString,
 	milestone_id: NullableString,
 	cycle_id: NullableString,
-	estimate: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+	estimate: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
 	due_at: NullableString,
 	created_at: NullableString,
 	updated_at: NullableString,
 	url: NullableString,
-	version: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+	version: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
 });
 
 const TaskPage = Schema.Struct({
@@ -127,7 +125,7 @@ const CommentPage = Schema.Struct({
 		Schema.Struct({
 			id: Schema.String,
 			author_id: NullableString,
-			body: Schema.String,
+			body: NullableString,
 			created_at: Schema.String,
 		}),
 	),
@@ -161,7 +159,7 @@ const DocSchema = Schema.Struct({
 	id: Schema.String,
 	title: Schema.String,
 	kind: Schema.optionalKey(Schema.String),
-	version: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+	version: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
 	updated_at: NullableString,
 	markdown: Schema.optionalKey(Schema.String),
 });
@@ -173,7 +171,7 @@ const DocPage = Schema.Struct({
 			title: Schema.String,
 			kind: Schema.optionalKey(Schema.String),
 			parent_id: NullableString,
-			position: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+			position: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
 		}),
 	),
 });
@@ -188,7 +186,7 @@ const PropertySchema = Schema.Struct({
 const DatabaseSchema = Schema.Struct({
 	id: Schema.String,
 	title: Schema.String,
-	row_count: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+	row_count: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
 	properties: Schema.Array(PropertySchema),
 	views: Schema.optionalKey(
 		Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, type: Schema.String })),
@@ -230,51 +228,63 @@ const queryOf = (
 const shapeError = (op: string) =>
 	new OrbitHttpError({ message: `Orbit's ${op} result has an unexpected shape.` });
 
-/** The JSON text of a result, when Orbit answered with text only. */
-const jsonText = (text: string): unknown => {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
-};
+/** Calls one op on the OrbitMcp provided for this call. */
+const callOp = Effect.fnUntraced(function* (op: string, args: Record<string, string | number>) {
+	const mcp = yield* OrbitMcp;
+	return yield* mcp.callTool(op, args);
+});
 
-/** Calls one op and decodes its structuredContent (or its JSON text) with the given schema. */
+/** Decodes an answer's structuredContent, or its JSON text when Orbit sent text only. */
+const decodeOutcome = <A>(schema: Schema.Codec<A, unknown>, outcome: ToolOutcome) =>
+	Schema.decodeUnknownEffect(schema)(outcome.structuredContent ?? parseJson(outcome.text));
+
+/** Calls one op and decodes its answer; a shape mismatch fails the view with a shape error. */
 const callAs = <A>(
-	mcp: OrbitMcpShape,
 	op: string,
 	args: Record<string, string | number>,
 	schema: Schema.Codec<A, unknown>,
-): Effect.Effect<A, OrbitError> =>
-	mcp
-		.callTool(op, args)
-		.pipe(
-			Effect.flatMap((outcome) =>
-				Schema.decodeUnknownEffect(schema)(
-					outcome.structuredContent ?? jsonText(outcome.text),
-				).pipe(Effect.mapError(() => shapeError(op))),
-			),
-		);
-
-/** A lookup that may fail without failing the whole view: the caller falls back to raw ids. */
-const optional = <A>(effect: Effect.Effect<A, OrbitError>): Effect.Effect<A | undefined, never> =>
-	effect.pipe(
-		Effect.catchTags({
-			OrbitConfigError: () => Effect.succeed(undefined),
-			OrbitAuthError: () => Effect.succeed(undefined),
-			OrbitHttpError: () => Effect.succeed(undefined),
-			OrbitRpcError: () => Effect.succeed(undefined),
-			OrbitToolError: () => Effect.succeed(undefined),
-			OrbitInputError: () => Effect.succeed(undefined),
-		}),
+): Effect.Effect<A, OrbitError, OrbitMcp> =>
+	callOp(op, args).pipe(
+		Effect.flatMap((outcome) =>
+			decodeOutcome(schema, outcome).pipe(Effect.mapError(() => shapeError(op))),
+		),
 	);
+
+/** A lookup that may fail without failing the view: its caller falls back to raw ids or a note. */
+const optional = <A>(
+	effect: Effect.Effect<A, OrbitError, OrbitMcp>,
+): Effect.Effect<A | undefined, never, OrbitMcp> =>
+	effect.pipe(Effect.orElseSucceed(() => undefined));
+
+interface Page<A> {
+	readonly items: ReadonlyArray<A>;
+	readonly next_cursor?: string | null;
+}
+
+/** The items of a list op across its pages, stopping at MAX_PAGES pages or `limit` items. */
+const allPages = <A>(
+	op: string,
+	args: Record<string, string>,
+	schema: Schema.Codec<Page<A>, unknown>,
+	limit = Number.POSITIVE_INFINITY,
+): Effect.Effect<A[], OrbitError, OrbitMcp> =>
+	Effect.gen(function* () {
+		const items: A[] = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < MAX_PAGES && items.length < limit; page++) {
+			const result = yield* callAs(op, argsOf({ ...args, cursor }), schema);
+			items.push(...result.items);
+			if (result.next_cursor === null || result.next_cursor === undefined) break;
+			cursor = result.next_cursor;
+		}
+		return items;
+	});
 
 const resolveProject = (
 	ref: string,
-	ctx: ViewContext,
-): Effect.Effect<{ readonly id: string; readonly key: string }, OrbitError> =>
+): Effect.Effect<{ readonly id: string; readonly key: string }, OrbitError, OrbitMcp> =>
 	Effect.gen(function* () {
-		const page = yield* callAs(ctx.mcp, "list_projects", {}, ProjectPage);
+		const page = yield* callAs("list_projects", {}, ProjectPage);
 		const lower = ref.toLowerCase();
 		const match = page.items.find(
 			(project) => project.id === ref || project.key.toLowerCase() === lower,
@@ -286,38 +296,34 @@ const resolveProject = (
 		});
 	});
 
-const namesById = (
+const namesOf = (
 	items: ReadonlyArray<{ readonly id: string; readonly name: string }>,
-): Map<string, string> => new Map(items.map((item) => [item.id, item.name]));
+): Map<string, string> => new Map(items.map((item) => [item.id, item.name] as const));
 
-const statusNames = (ctx: ViewContext, projectId: string) =>
-	optional(callAs(ctx.mcp, "list_task_statuses", { project_id: projectId }, NamedPage)).pipe(
-		Effect.map((page) => (page === undefined ? new Map<string, string>() : namesById(page.items))),
+/** Status names by id, for one project. Empty when the lookup fails. */
+const statusNames = (projectId: string) =>
+	optional(allPages("list_task_statuses", { project_id: projectId }, NamedPage)).pipe(
+		Effect.map((items) => namesOf(items ?? [])),
 	);
 
-const labelNames = (ctx: ViewContext, projectId: string) =>
-	optional(callAs(ctx.mcp, "list_labels", { project_id: projectId }, NamedPage)).pipe(
-		Effect.map((page) => (page === undefined ? new Map<string, string>() : namesById(page.items))),
+/** Label names by id, for one project. Empty when the lookup fails. */
+const labelNames = (projectId: string) =>
+	optional(allPages("list_labels", { project_id: projectId }, NamedPage)).pipe(
+		Effect.map((items) => namesOf(items ?? [])),
 	);
 
-const memberNames = (ctx: ViewContext) =>
-	optional(callAs(ctx.mcp, "list_members", {}, MemberPage)).pipe(
-		Effect.map((page) =>
-			page === undefined
-				? new Map<string, string>()
-				: new Map(page.items.map((member) => [member.user_id, member.display_name])),
-		),
-	);
+/** Member display names by user id, across every page. Empty when the lookup fails. */
+const memberNames = optional(allPages("list_members", {}, MemberPage)).pipe(
+	Effect.map(
+		(items) =>
+			new Map((items ?? []).map((member) => [member.user_id, member.display_name] as const)),
+	),
+);
 
-const tasksView = (
-	route: Extract<OrbitRoute, { kind: "tasks" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+const tasksView = (route: Extract<OrbitRoute, { kind: "tasks" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const project =
-			route.project === undefined ? undefined : yield* resolveProject(route.project, ctx);
+		const project = route.project === undefined ? undefined : yield* resolveProject(route.project);
 		const page = yield* callAs(
-			ctx.mcp,
 			"list_tasks",
 			argsOf({
 				project_id: project?.id,
@@ -330,12 +336,15 @@ const tasksView = (
 			}),
 			TaskPage,
 		);
-		const statuses = new Map<string, string>();
-		for (const projectId of new Set(
-			page.items.map((task) => task.project_id).filter((id) => id !== undefined),
-		)) {
-			for (const [id, name] of yield* statusNames(ctx, projectId)) statuses.set(id, name);
-		}
+		const projectIds = [
+			...new Set(
+				page.items.flatMap((task) => (task.project_id === undefined ? [] : [task.project_id])),
+			),
+		];
+		const statusMaps = yield* Effect.forEach(projectIds, (projectId) => statusNames(projectId), {
+			concurrency: "unbounded",
+		});
+		const statuses = new Map(statusMaps.flatMap((names) => [...names]));
 		const rows = page.items.map((task) => ({
 			identifier: task.identifier,
 			title: task.title,
@@ -363,43 +372,63 @@ const tasksView = (
 		return { content: renderTaskList({ rows, nextUrl: next }), notes: ["Live"] };
 	});
 
-const commentsOf = (taskId: string, ctx: ViewContext) =>
+/** Up to COMMENT_LIMIT comments of a task, oldest first. */
+const commentsOf = (taskId: string) =>
+	allPages("list_comments", { task_id: taskId }, CommentPage, COMMENT_LIMIT).pipe(
+		Effect.map((items) =>
+			items.sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(0, COMMENT_LIMIT),
+		),
+	);
+
+/** The comments of a task, or undefined when they are hidden (`?comments=0`) or cannot be read. */
+const commentsFor = (show: boolean, taskId: string) =>
 	Effect.gen(function* () {
-		const all: Array<Schema.Schema.Type<typeof CommentPage>["items"][number]> = [];
-		let cursor: string | undefined;
-		for (let page = 0; page < 20 && all.length < 200; page++) {
-			const result = yield* callAs(
-				ctx.mcp,
-				"list_comments",
-				argsOf({ task_id: taskId, cursor }),
-				CommentPage,
-			);
-			all.push(...result.items);
-			if (result.next_cursor === null || result.next_cursor === undefined) break;
-			cursor = result.next_cursor;
-		}
-		return all.sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(0, 200);
+		if (!show) return undefined;
+		return yield* optional(commentsOf(taskId));
 	});
 
-const taskView = (
-	route: Extract<OrbitRoute, { kind: "task" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+/** The identifier of the parent task: its identifier from get_task, else the raw id. */
+const parentIdentifier = (task: Task) =>
 	Effect.gen(function* () {
-		const task: Task = yield* callAs(ctx.mcp, "get_task", { task_id: route.ref }, TaskSchema);
+		const parentId = task.parent_task_id;
+		if (parentId === null || parentId === undefined) return undefined;
+		const parent = yield* optional(callAs("get_task", { task_id: parentId }, TaskSchema));
+		return parent?.identifier ?? parentId;
+	});
+
+/** The raw answer of a view whose payload does not match its schema: fenced JSON, or the text. */
+const rawView = (outcome: ToolOutcome): string =>
+	[
+		"```json",
+		outcome.structuredContent === undefined
+			? outcome.text
+			: JSON.stringify(outcome.structuredContent, null, 2),
+		"```",
+		"",
+	].join("\n");
+
+const taskView = (route: Extract<OrbitRoute, { kind: "task" }>): ViewEffect =>
+	Effect.gen(function* () {
+		const outcome = yield* callOp("get_task", { task_id: route.ref });
+		const task = yield* decodeOutcome(TaskSchema, outcome).pipe(
+			Effect.orElseSucceed(() => undefined),
+		);
+		if (task === undefined) {
+			return { content: rawView(outcome), notes: ["Live", "Unrecognised shape"] };
+		}
 		const projectId = task.project_id;
-		const statuses =
-			projectId === undefined ? new Map<string, string>() : yield* statusNames(ctx, projectId);
-		const labels =
-			projectId === undefined ? new Map<string, string>() : yield* labelNames(ctx, projectId);
-		const members = yield* memberNames(ctx);
-		const parentIdent =
-			task.parent_task_id === null || task.parent_task_id === undefined
-				? undefined
-				: yield* optional(
-						callAs(ctx.mcp, "get_task", { task_id: task.parent_task_id }, TaskSchema),
-					).pipe(Effect.map((parent) => parent?.identifier ?? task.parent_task_id ?? undefined));
-		const comments = route.comments ? yield* commentsOf(task.id, ctx) : undefined;
+		const [statuses, labels, members, parent, comments] = yield* Effect.all(
+			[
+				projectId === undefined
+					? Effect.succeed(new Map<string, string>())
+					: statusNames(projectId),
+				projectId === undefined ? Effect.succeed(new Map<string, string>()) : labelNames(projectId),
+				memberNames,
+				parentIdentifier(task),
+				commentsFor(route.comments, task.id),
+			],
+			{ concurrency: "unbounded" },
+		);
 		const rendered: RenderedTask = {
 			identifier: task.identifier,
 			title: task.title,
@@ -410,7 +439,7 @@ const taskView = (
 			priority: task.priority ?? undefined,
 			labels: (task.label_ids ?? []).map((id) => labels.get(id) ?? id),
 			assignees: (task.assignee_ids ?? []).map((id) => members.get(id) ?? id),
-			parent: parentIdent,
+			parent,
 			milestoneId: task.milestone_id ?? undefined,
 			cycleId: task.cycle_id ?? undefined,
 			estimate: task.estimate ?? undefined,
@@ -424,40 +453,36 @@ const taskView = (
 				(comment): RenderedComment => ({
 					author: members.get(comment.author_id ?? "") ?? comment.author_id ?? "unknown",
 					createdAt: comment.created_at,
-					body: comment.body,
+					body: comment.body ?? "",
 				}),
 			),
 		};
-		const notes = route.comments ? ["Live"] : ["Live", "Comments hidden"];
+		const notes = ["Live"];
+		if (!route.comments) notes.push("Comments hidden");
+		else if (comments === undefined) notes.push("Comments unavailable");
 		return { content: renderTask(rendered), notes };
 	});
 
-const docView = (
-	route: Extract<OrbitRoute, { kind: "doc" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+const docView = (route: Extract<OrbitRoute, { kind: "doc" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const doc = yield* callAs(ctx.mcp, "get_doc", { page_id: route.id }, DocSchema);
+		const config = yield* OrbitConfig;
+		const doc = yield* callAs("get_doc", { page_id: route.id }, DocSchema);
 		const content = renderDoc({
 			id: doc.id,
 			title: doc.title,
 			kind: doc.kind ?? "page",
 			version: doc.version ?? undefined,
 			updatedAt: doc.updated_at ?? undefined,
-			webUrl: `${ctx.baseUrl}/docs/${doc.id}`,
+			webUrl: `${config.url}/docs/${doc.id}`,
 			markdown: doc.markdown ?? "",
 		});
 		return { content, notes: ["Live"] };
 	});
 
-const docsView = (
-	route: Extract<OrbitRoute, { kind: "docs" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+const docsView = (route: Extract<OrbitRoute, { kind: "docs" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const project =
-			route.project === undefined ? undefined : yield* resolveProject(route.project, ctx);
-		const page = yield* callAs(ctx.mcp, "list_docs", argsOf({ project_id: project?.id }), DocPage);
+		const project = route.project === undefined ? undefined : yield* resolveProject(route.project);
+		const page = yield* callAs("list_docs", argsOf({ project_id: project?.id }), DocPage);
 		const nodes: DocTreeNode[] = page.items.map((doc) => ({
 			id: doc.id,
 			title: doc.title,
@@ -471,32 +496,22 @@ const docsView = (
 const optionsOf = (property: Schema.Schema.Type<typeof PropertySchema>): string => {
 	const source = property.config ?? property.options;
 	const list =
-		typeof source === "object" && source !== null && "options" in source
-			? (source as { options: unknown }).options
-			: source;
+		typeof source === "object" && source !== null && "options" in source ? source.options : source;
 	if (!Array.isArray(list)) return "";
 	return list
 		.map((option: unknown) => {
 			if (typeof option === "string") return option;
 			if (typeof option === "object" && option !== null && "name" in option)
-				return String((option as { name: unknown }).name);
+				return String(option.name);
 			return "";
 		})
 		.filter((name) => name !== "")
 		.join(", ");
 };
 
-const databaseView = (
-	route: Extract<OrbitRoute, { kind: "database" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+const databaseView = (route: Extract<OrbitRoute, { kind: "database" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const database = yield* callAs(
-			ctx.mcp,
-			"get_database",
-			{ database_id: route.id },
-			DatabaseSchema,
-		);
+		const database = yield* callAs("get_database", { database_id: route.id }, DatabaseSchema);
 		const content = renderDatabase({
 			id: database.id,
 			title: database.title,
@@ -515,19 +530,10 @@ const databaseView = (
 		return { content, notes: ["Live"] };
 	});
 
-const rowsView = (
-	route: Extract<OrbitRoute, { kind: "rows" }>,
-	ctx: ViewContext,
-): Effect.Effect<View, OrbitError> =>
+const rowsView = (route: Extract<OrbitRoute, { kind: "rows" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const database = yield* callAs(
-			ctx.mcp,
-			"get_database",
-			{ database_id: route.id },
-			DatabaseSchema,
-		);
+		const database = yield* callAs("get_database", { database_id: route.id }, DatabaseSchema);
 		const page = yield* callAs(
-			ctx.mcp,
 			"query_database",
 			argsOf({
 				database_id: route.id,
@@ -554,9 +560,9 @@ const rowsView = (
 		return { content, notes: ["Live"] };
 	});
 
-const meView = (ctx: ViewContext): Effect.Effect<View, OrbitError> =>
+const meView = (): ViewEffect =>
 	Effect.gen(function* () {
-		const me = yield* callAs(ctx.mcp, "get_me", {}, MePayload);
+		const me = yield* callAs("get_me", {}, MePayload);
 		const content = renderMe({
 			user: {
 				displayName: me.user?.display_name ?? "service account",
@@ -570,9 +576,9 @@ const meView = (ctx: ViewContext): Effect.Effect<View, OrbitError> =>
 		return { content, notes: ["Live"] };
 	});
 
-const projectsView = (ctx: ViewContext): Effect.Effect<View, OrbitError> =>
+const projectsView = (): ViewEffect =>
 	Effect.gen(function* () {
-		const page = yield* callAs(ctx.mcp, "list_projects", {}, ProjectPage);
+		const page = yield* callAs("list_projects", {}, ProjectPage);
 		const projects = page.items.map((project) => ({
 			key: project.key,
 			name: project.name,
@@ -581,26 +587,25 @@ const projectsView = (ctx: ViewContext): Effect.Effect<View, OrbitError> =>
 		return { content: renderProjects(projects), notes: ["Live"] };
 	});
 
-const viewFor = (route: OrbitRoute, ctx: ViewContext): Effect.Effect<View, OrbitError> => {
+const viewFor = (route: OrbitRoute): ViewEffect => {
 	if (route.kind === "index") return Effect.succeed({ content: INDEX });
-	if (route.kind === "me") return meView(ctx);
-	if (route.kind === "projects") return projectsView(ctx);
-	if (route.kind === "tasks") return tasksView(route, ctx);
-	if (route.kind === "task") return taskView(route, ctx);
-	if (route.kind === "docs") return docsView(route, ctx);
-	if (route.kind === "doc") return docView(route, ctx);
-	if (route.kind === "database") return databaseView(route, ctx);
-	return rowsView(route, ctx);
+	if (route.kind === "me") return meView();
+	if (route.kind === "projects") return projectsView();
+	if (route.kind === "tasks") return tasksView(route);
+	if (route.kind === "task") return taskView(route);
+	if (route.kind === "docs") return docsView(route);
+	if (route.kind === "doc") return docView(route);
+	if (route.kind === "database") return databaseView(route);
+	return rowsView(route);
 };
 
-/** Builds the `orbit://` handler. Config and HTTP come from the layer; no request is sent until a view resolves. */
+/** Builds the `orbit://` handler. No request is sent until a view resolves. */
 export const createOrbitHandler = async (
 	options: OrbitHandlerOptions,
 ): Promise<OrbitProtocolHandler> => {
-	const env = options.env ?? process.env;
 	const fallbackCwd = options.fallbackCwd ?? (() => process.cwd());
-	const tokenResolves = await Effect.runPromise(
-		resolveConfig({ cwd: fallbackCwd(), env }).pipe(
+	const tokenResolves = await options.runtime.runPromise(
+		OrbitClients.use((clients) => clients.forCwd(fallbackCwd())).pipe(
 			Effect.as(true),
 			Effect.catchTag("OrbitConfigError", () => Effect.succeed(false)),
 		),
@@ -612,21 +617,15 @@ export const createOrbitHandler = async (
 	): Promise<InternalResource> => {
 		const parsed = parseOrbitUrl(url.href);
 		if (!parsed.ok) throw new Error(parsed.message);
-		const cwd = context?.cwd ?? fallbackCwd();
 		if (parsed.route.kind === "index") {
 			return { url: url.href, content: INDEX, contentType: "text/markdown" };
 		}
-		const program = Effect.gen(function* () {
-			const config = yield* resolveConfig({ cwd, env });
-			const http = yield* HttpClient.HttpClient;
-			const ctx: ViewContext = { mcp: orbitMcpFor(config, http), baseUrl: config.url };
-			return yield* viewFor(parsed.route, ctx);
-		}).pipe(Effect.provide(options.layer));
-		const view = await Effect.runPromise(program, { signal: context?.signal }).catch(
-			(error: unknown) => {
+		const cwd = context?.cwd ?? fallbackCwd();
+		const view = await options.runtime
+			.runPromise(withSession(cwd, viewFor(parsed.route)), { signal: context?.signal })
+			.catch((error: unknown) => {
 				throw new Error(error instanceof Error ? error.message : String(error));
-			},
-		);
+			});
 		return {
 			url: url.href,
 			content: view.content,

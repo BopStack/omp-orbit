@@ -1,6 +1,7 @@
 // Shared fakes for unit tests. No network: an in-memory HttpClient answers Orbit's JSON-RPC surface.
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/unstable/http";
+import { afterAll } from "vitest";
 import type { OrbitConfigValue } from "./config.ts";
 
 export const TOKEN = "tok-SECRET-123";
@@ -54,7 +55,7 @@ const parseBody = (body: { readonly _tag: string }): unknown =>
 		: undefined;
 
 const RpcRequest = Schema.Struct({
-	id: Schema.optionalKey(Schema.Number),
+	id: Schema.optionalKey(Schema.Finite),
 	method: Schema.String,
 	params: Schema.optionalKey(Schema.Unknown),
 });
@@ -178,9 +179,17 @@ const dispatch = (
 	return { error: { code: -32601, message: `Method not found: ${method}` } };
 };
 
+/** Every tree made by makeTree in this file; all are removed once the file's tests finish. */
+const trees: string[] = [];
+
+afterAll(async () => {
+	await Promise.all(trees.map((root) => Bun.$`rm -rf ${root}`.quiet()));
+});
+
 /** A temporary directory tree with the given files (relative path → content). */
 export const makeTree = async (files: Readonly<Record<string, string>>): Promise<string> => {
 	const root = `/tmp/omp-orbit-test-${crypto.randomUUID()}`;
+	trees.push(root);
 	for (const [path, content] of Object.entries(files)) {
 		await Bun.write(`${root}/${path}`, content);
 	}

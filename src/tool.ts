@@ -1,28 +1,22 @@
-import { Effect, Layer, Schema } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/unstable/http";
+import { Effect } from "effect";
 import type { AgentToolResult } from "@oh-my-pi/pi-coding-agent";
 import { approvalFor, type ApprovalDecision } from "./approval.ts";
 import { type CatalogTool, type JsonObject } from "./catalog-render.ts";
 import { catalog } from "./catalog.ts";
-import { resolveConfig } from "./config.ts";
+import { type OrbitRuntime, withSession } from "./clients.ts";
 import { type OrbitError } from "./errors.ts";
+import { isRecord } from "./json.ts";
+import { OrbitMcp } from "./mcp.ts";
 import { checkArgs, HELP_OP, mergedParameters, OP_NAMES, paramsOf } from "./params.ts";
-import { orbitMcpFor } from "./mcp.ts";
 
 export const ORBIT_TOOL_NAME = "orbit";
 export const ORBIT_TOOL_LABEL = "Orbit";
 
-type Env = Readonly<Record<string, string | undefined>>;
-
-const isParamsRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
-
 export interface ExecuteOptions {
 	/** Directory the `.env` search starts from (the session cwd). */
 	readonly cwd: string;
-	/** Environment for the token lookup; defaults to the process environment. */
-	readonly env?: Env;
-	/** HTTP layer; defaults to the fetch-based client. Tests inject a fake. */
-	readonly layer?: Layer.Layer<HttpClient.HttpClient>;
+	/** The extension's runtime: its services and the MCP clients they share. */
+	readonly runtime: OrbitRuntime;
 	readonly signal?: AbortSignal;
 }
 
@@ -81,12 +75,19 @@ const helpFor = (name: string): OrbitToolResult => {
 	return { content: [{ type: "text", text: body }], details: { op: "help" } };
 };
 
+/** One call of the op on the session's Orbit MCP client (provided by withSession). */
+const callOp = (op: string, args: Readonly<Record<string, unknown>>) =>
+	Effect.gen(function* () {
+		const mcp = yield* OrbitMcp;
+		return yield* mcp.callTool(op, args);
+	});
+
 /** Executes one `orbit` op. Never rejects: every failure is an isError text result. */
 export const executeOrbit = async (
 	params: unknown,
 	options: ExecuteOptions,
 ): Promise<OrbitToolResult> => {
-	const input = isParamsRecord(params) ? params : {};
+	const input = isRecord(params) ? params : {};
 	const op = input["op"];
 	if (typeof op !== "string" || op === "") {
 		return failure(`Missing "op". Use one of: ${OP_NAMES.join(", ")}, or "${HELP_OP}".`);
@@ -100,26 +101,21 @@ export const executeOrbit = async (
 	const checked = checkArgs(op, input);
 	if (!checked.ok) return failure(checked.message);
 
-	const env = options.env ?? process.env;
-	const layer = options.layer ?? FetchHttpClient.layer;
-	const program = Effect.gen(function* () {
-		const config = yield* resolveConfig({ cwd: options.cwd, env });
-		const http = yield* HttpClient.HttpClient;
-		return yield* orbitMcpFor(config, http).callTool(op, checked.args);
-	}).pipe(Effect.provide(layer));
-
-	return Effect.runPromise(
-		Effect.match(program, {
-			onFailure: (error: OrbitError) => failure(error.message),
-			onSuccess: (result): OrbitToolResult => ({
-				content: [{ type: "text", text: result.text }],
-				...(result.structuredContent === undefined
-					? {}
-					: { details: { op, structuredContent: result.structuredContent } }),
+	const program = withSession(options.cwd, callOp(op, checked.args));
+	return options.runtime
+		.runPromise(
+			Effect.match(program, {
+				onFailure: (error: OrbitError) => failure(error.message),
+				onSuccess: (result): OrbitToolResult => ({
+					content: [{ type: "text", text: result.text }],
+					...(result.structuredContent === undefined
+						? {}
+						: { details: { op, structuredContent: result.structuredContent } }),
+				}),
 			}),
-		}),
-		{ signal: options.signal },
-	).catch((cause: unknown) => failure(cause instanceof Error ? cause.message : String(cause)));
+			{ signal: options.signal },
+		)
+		.catch((cause: unknown) => failure(cause instanceof Error ? cause.message : String(cause)));
 };
 
 const groupOf = (name: string): string => {
@@ -172,9 +168,9 @@ export interface OrbitToolDefinitionShape {
 }
 
 /** The `orbit` tool, without host wrapping. `execute` reads the session cwd from its context. */
-export const orbitToolDefinition = (
-	options: Omit<ExecuteOptions, "cwd" | "signal"> = {},
-): OrbitToolDefinitionShape => ({
+export const orbitToolDefinition = (options: {
+	readonly runtime: OrbitRuntime;
+}): OrbitToolDefinitionShape => ({
 	name: ORBIT_TOOL_NAME,
 	label: ORBIT_TOOL_LABEL,
 	description: orbitDescription(),
@@ -182,5 +178,5 @@ export const orbitToolDefinition = (
 	parameters: orbitParameters(),
 	approval: (args: unknown) => approvalFor(args),
 	execute: (_toolCallId, args, signal, _onUpdate, ctx) =>
-		executeOrbit(args, { ...options, cwd: ctx.cwd, signal: signal ?? undefined }),
+		executeOrbit(args, { runtime: options.runtime, cwd: ctx.cwd, signal: signal ?? undefined }),
 });

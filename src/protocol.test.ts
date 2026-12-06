@@ -1,5 +1,6 @@
 import { describe, it } from "vitest";
 import { assert } from "riteway/vitest";
+import { createOrbitRuntime, type OrbitRuntimeOptions } from "./clients.ts";
 import { createOrbitHandler } from "./protocol.ts";
 import {
 	BASE_URL,
@@ -11,6 +12,12 @@ import {
 	toolCalls,
 	type FakeToolReply,
 } from "./test-support.ts";
+
+const handlerFor = (options: OrbitRuntimeOptions & { readonly fallbackCwd?: () => string }) =>
+	createOrbitHandler({
+		runtime: createOrbitRuntime({ env: options.env, layer: options.layer }),
+		fallbackCwd: options.fallbackCwd,
+	});
 
 const env = { ORBIT_TOKEN: TOKEN, ORBIT_URL: BASE_URL };
 const internal = (href: string) => Object.assign(new URL(href), { rawHost: new URL(href).host });
@@ -80,7 +87,7 @@ const setup = async (
 ) => {
 	const fake = fakeHttp(orbitResponder({ tools }));
 	const root = await makeTree(options.tree ?? {});
-	const handler = await createOrbitHandler({
+	const handler = await handlerFor({
 		layer: fake.layer,
 		env: options.env ?? env,
 		fallbackCwd: () => root,
@@ -161,7 +168,7 @@ describe("orbit:// handler", () => {
 	it("AC-7.10 given an HTTP 401 that echoes the token: should throw an Error without the token text", async () => {
 		const fake = fakeHttp(() => new Response(`no ${TOKEN}`, { status: 401 }));
 		const root = await makeTree({});
-		const handler = await createOrbitHandler({ layer: fake.layer, env, fallbackCwd: () => root });
+		const handler = await handlerFor({ layer: fake.layer, env, fallbackCwd: () => root });
 		const error = await handler.resolve(internal("orbit://me")).catch((caught: unknown) => caught);
 		assert({
 			given: "orbit://me answered with 401 and the token in the body",
@@ -511,7 +518,7 @@ describe("orbit:// handler", () => {
 		);
 		const fallback = await makeTree({});
 		const project = await makeTree({ ".env": `ORBIT_TOKEN=${TOKEN}\nORBIT_URL=${BASE_URL}\n` });
-		const handler = await createOrbitHandler({
+		const handler = await handlerFor({
 			layer: fake.layer,
 			env: EMPTY_ENV,
 			fallbackCwd: () => fallback,
@@ -537,7 +544,7 @@ describe("orbit:// handler", () => {
 			return new Response("");
 		});
 		const root = await makeTree({});
-		const handler = await createOrbitHandler({ layer: fake.layer, env, fallbackCwd: () => root });
+		const handler = await handlerFor({ layer: fake.layer, env, fallbackCwd: () => root });
 		const error = await handler
 			.resolve(internal("orbit://me"), { signal: controller.signal })
 			.catch((caught: unknown) => caught);

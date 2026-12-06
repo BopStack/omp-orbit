@@ -1,4 +1,5 @@
-import { Context, Effect, Layer, Redacted, Schema, Semaphore } from "effect";
+import { Context, Effect, Layer, Redacted, Ref, Schema, Semaphore } from "effect";
+import { McpSchema } from "effect/unstable/ai";
 import { HttpClient, HttpClientRequest, type HttpClientError } from "effect/unstable/http";
 import { type ListToolsPayload, ListToolsPayloadSchema } from "./catalog-render.ts";
 import { OrbitConfig, type OrbitConfigValue } from "./config.ts";
@@ -10,6 +11,7 @@ import {
 	OrbitToolError,
 	redact,
 } from "./errors.ts";
+import { isRecord, parseJson } from "./json.ts";
 import { signatureOf } from "./params.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -18,6 +20,12 @@ const CLIENT_INFO = { name: "omp-orbit", version: "0.1.0" };
 const INVALID_ARGUMENTS_CODE = -32602;
 
 export type OrbitConnection = Pick<OrbitConfigValue, "url" | "token">;
+
+/** The cache key of a connection: a hash of its url and token, so the token is never key text. */
+export const connectionKey = (connection: OrbitConnection): string =>
+	new Bun.CryptoHasher("sha256")
+		.update(`${connection.url}\n${Redacted.value(connection.token)}`)
+		.digest("hex");
 
 export interface ToolOutcome {
 	/** Text content parts joined by newlines, verbatim. */
@@ -33,25 +41,26 @@ export interface OrbitMcpShape {
 	) => Effect.Effect<ToolOutcome, OrbitError>;
 }
 
-const RpcError = Schema.Struct({ code: Schema.Number, message: Schema.String });
+/** The Orbit MCP client of the current call's connection, provided per call by the session. */
+export class OrbitMcp extends Context.Service<OrbitMcp, OrbitMcpShape>()("omp-orbit/OrbitMcp") {
+	/** Builds the client from the OrbitConfig and HttpClient in scope. */
+	static readonly layer = Layer.effect(
+		OrbitMcp,
+		Effect.gen(function* () {
+			const config = yield* OrbitConfig;
+			const http = yield* HttpClient.HttpClient;
+			return orbitMcpFor(config, http);
+		}),
+	);
+}
 
 const RpcEnvelope = Schema.Struct({
 	id: Schema.optionalKey(Schema.Unknown),
 	result: Schema.optionalKey(Schema.Unknown),
-	error: Schema.optionalKey(RpcError),
-});
-
-const CallResult = Schema.Struct({
-	content: Schema.optionalKey(
-		Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })),
-	),
-	structuredContent: Schema.optionalKey(Schema.Unknown),
-	isError: Schema.optionalKey(Schema.Boolean),
+	error: Schema.optionalKey(Schema.Struct({ code: Schema.Finite, message: Schema.String })),
 });
 
 const isEnvelope = Schema.is(RpcEnvelope);
-const isCallResult = Schema.is(CallResult);
-const isListTools = Schema.is(ListToolsPayloadSchema);
 
 /** The `data:` payloads of a text/event-stream body, one per event. */
 const sseData = (text: string): string[] => {
@@ -69,58 +78,63 @@ const sseData = (text: string): string[] => {
 	return events;
 };
 
-const parseJson = (text: string): unknown => {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
+const describeTransport = (error: HttpClientError.HttpClientError): string => {
+	const { reason } = error;
+	const cause = "cause" in reason ? reason.cause : undefined;
+	return cause instanceof Error ? `${reason._tag}: ${cause.message}` : reason._tag;
 };
 
-const describeTransport = (error: HttpClientError.HttpClientError): string => error.reason._tag;
+const joinText = (content: ReadonlyArray<McpSchema.ContentBlock>): string =>
+	content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 
-const joinText = (
-	content: ReadonlyArray<{ readonly type: string; readonly text?: string }>,
-): string =>
-	content
-		.filter((part) => part.type === "text" && part.text !== undefined)
-		.map((part) => part.text ?? "")
-		.join("\n");
+/** Applies `scrub` to every string in a JSON value, so structured answers are redacted too. */
+const scrubDeep = (value: unknown, scrub: (text: string) => string): unknown => {
+	if (typeof value === "string") return scrub(value);
+	if (Array.isArray(value)) return value.map((item) => scrubDeep(item, scrub));
+	if (isRecord(value)) {
+		return Object.fromEntries(
+			Object.entries(value).map(([key, item]) => [key, scrubDeep(item, scrub)]),
+		);
+	}
+	return value;
+};
 
-const cache = new Map<
-	string,
-	{ readonly http: HttpClient.HttpClient; readonly shape: OrbitMcpShape }
->();
-
-const keyOf = (connection: OrbitConnection): string =>
-	new Bun.CryptoHasher("sha256")
-		.update(`${connection.url}\n${Redacted.value(connection.token)}`)
-		.digest("hex");
+/** Fails with an OrbitHttpError when a request runs past REQUEST_TIMEOUT. */
+const withTimeout = <A>(effect: Effect.Effect<A, OrbitError>) =>
+	effect.pipe(
+		Effect.timeoutOrElse({
+			duration: REQUEST_TIMEOUT,
+			orElse: () =>
+				Effect.fail(
+					new OrbitHttpError({ message: "Orbit did not answer within 30 seconds (timed out)." }),
+				),
+		}),
+	);
 
 /**
- * The Orbit MCP client for one connection. Shared per (url, token): the tool and the orbit:// handler get the
- * same instance, so initialize runs once per process. The key is a hash, never the token.
+ * An Orbit MCP client for one connection. Session state lives in Refs; the token stays Redacted and is
+ * unwrapped only where a request header is built. Callers share clients through OrbitClients.
  */
 export const orbitMcpFor = (
 	connection: OrbitConnection,
 	http: HttpClient.HttpClient,
 ): OrbitMcpShape => {
-	const key = keyOf(connection);
-	const cached = cache.get(key);
-	if (cached !== undefined && cached.http === http) return cached.shape;
-	const shape = makeClient(connection, http);
-	cache.set(key, { http, shape });
-	return shape;
-};
-
-const makeClient = (connection: OrbitConnection, http: HttpClient.HttpClient): OrbitMcpShape => {
-	const token = Redacted.value(connection.token);
 	const endpoint = `${connection.url}/mcp`;
-	const scrub = (text: string) => redact(text, token);
+	const scrub = (text: string): string => redact(text, connection.token);
 	const initLock = Semaphore.makeUnsafe(1);
-	let sessionId: string | undefined;
-	let initialized = false;
-	let nextId = 1;
+	const sessionId = Ref.makeUnsafe<string | undefined>(undefined);
+	const initialized = Ref.makeUnsafe(false);
+	const nextId = Ref.makeUnsafe(1);
+
+	const decodeResult = <A>(schema: Schema.Codec<A, unknown>, value: unknown, what: string) =>
+		Schema.decodeUnknownEffect(schema)(value).pipe(
+			Effect.mapError(
+				(error) =>
+					new OrbitHttpError({
+						message: scrub(`Orbit's ${what} has an unexpected shape: ${error.message}`),
+					}),
+			),
+		);
 
 	const exchange = (
 		body: { readonly id?: number; readonly method: string; readonly params?: unknown },
@@ -128,12 +142,13 @@ const makeClient = (connection: OrbitConnection, http: HttpClient.HttpClient): O
 	) =>
 		Effect.gen(function* () {
 			const headers: Record<string, string> = {
-				authorization: `Bearer ${token}`,
+				authorization: `Bearer ${Redacted.value(connection.token)}`,
 				"content-type": "application/json",
 				accept: "application/json, text/event-stream",
 				"mcp-protocol-version": MCP_PROTOCOL_VERSION,
 			};
-			if (sessionId !== undefined) headers["mcp-session-id"] = sessionId;
+			const session = yield* Ref.get(sessionId);
+			if (session !== undefined) headers["mcp-session-id"] = session;
 			const request = HttpClientRequest.bodyText(
 				HttpClientRequest.post(endpoint, { headers }),
 				JSON.stringify({ jsonrpc: "2.0", ...body }),
@@ -163,7 +178,7 @@ const makeClient = (connection: OrbitConnection, http: HttpClient.HttpClient): O
 				return yield* new OrbitHttpError({ status, message: `Orbit answered HTTP ${status}.` });
 			}
 			const newSession = response.headers["mcp-session-id"];
-			if (newSession !== undefined) sessionId = newSession;
+			if (newSession !== undefined) yield* Ref.set(sessionId, newSession);
 			if (body.id === undefined) return undefined;
 
 			const raw = yield* response.text.pipe(
@@ -201,68 +216,43 @@ const makeClient = (connection: OrbitConnection, http: HttpClient.HttpClient): O
 		});
 
 	const rpc = (method: string, params: unknown, op?: string) =>
-		Effect.suspend(() => {
-			const id = nextId++;
-			return exchange({ id, method, params }, op);
-		}).pipe(
-			Effect.timeoutOrElse({
-				duration: REQUEST_TIMEOUT,
-				orElse: () =>
-					Effect.fail(
-						new OrbitHttpError({ message: "Orbit did not answer within 30 seconds (timed out)." }),
-					),
-			}),
-		);
+		Effect.gen(function* () {
+			const id = yield* Ref.getAndUpdate(nextId, (current) => current + 1);
+			return yield* exchange({ id, method, params }, op);
+		}).pipe(withTimeout);
 
 	const notify = (method: string) =>
-		exchange({ method }, undefined).pipe(
-			Effect.timeoutOrElse({
-				duration: REQUEST_TIMEOUT,
-				orElse: () =>
-					Effect.fail(
-						new OrbitHttpError({ message: "Orbit did not answer within 30 seconds (timed out)." }),
-					),
-			}),
-			Effect.asVoid,
-		);
+		exchange({ method }, undefined).pipe(withTimeout, Effect.asVoid);
 
 	const initialize = Effect.gen(function* () {
-		yield* rpc("initialize", {
+		const result = yield* rpc("initialize", {
 			protocolVersion: MCP_PROTOCOL_VERSION,
 			capabilities: {},
 			clientInfo: CLIENT_INFO,
 		});
+		yield* decodeResult(McpSchema.InitializeResult, result, "initialize result");
 		yield* notify("notifications/initialized");
-		initialized = true;
+		yield* Ref.set(initialized, true);
 	});
 
 	// Concurrent first calls queue on the lock; only the first one initializes.
 	const ensureInitialized = Semaphore.withPermits(
 		initLock,
 		1,
-	)(Effect.suspend(() => (initialized ? Effect.void : initialize)));
+	)(Ref.get(initialized).pipe(Effect.flatMap((done) => (done ? Effect.void : initialize))));
 
 	const listTools = Effect.gen(function* () {
 		yield* ensureInitialized;
 		const result = yield* rpc("tools/list", {});
-		if (!isListTools(result)) {
-			return yield* new OrbitHttpError({
-				message: "Orbit's tools/list result has an unexpected shape.",
-			});
-		}
-		return result;
+		return yield* decodeResult(ListToolsPayloadSchema, result, "tools/list result");
 	});
 
 	const callTool = (op: string, args: Readonly<Record<string, unknown>>) =>
 		Effect.gen(function* () {
 			yield* ensureInitialized;
-			const result = yield* rpc("tools/call", { name: op, arguments: args }, op);
-			if (!isCallResult(result)) {
-				return yield* new OrbitHttpError({
-					message: `Orbit's ${op} result has an unexpected shape.`,
-				});
-			}
-			const text = scrub(joinText(result.content ?? []));
+			const raw = yield* rpc("tools/call", { name: op, arguments: args }, op);
+			const result = yield* decodeResult(McpSchema.CallToolResult, raw, `${op} result`);
+			const text = scrub(joinText(result.content));
 			if (result.isError === true) {
 				return yield* new OrbitToolError({ op, message: text });
 			}
@@ -270,21 +260,9 @@ const makeClient = (connection: OrbitConnection, http: HttpClient.HttpClient): O
 				text,
 				...(result.structuredContent === undefined
 					? {}
-					: { structuredContent: result.structuredContent }),
+					: { structuredContent: scrubDeep(result.structuredContent, scrub) }),
 			};
 		});
 
 	return { listTools, callTool };
 };
-
-/** The OrbitMcp service: one client per resolved config and HTTP client. */
-export class OrbitMcp extends Context.Service<OrbitMcp, OrbitMcpShape>()("omp-orbit/OrbitMcp") {
-	static readonly layer = Layer.effect(
-		OrbitMcp,
-		Effect.gen(function* () {
-			const config = yield* OrbitConfig;
-			const http = yield* HttpClient.HttpClient;
-			return orbitMcpFor(config, http);
-		}),
-	);
-}

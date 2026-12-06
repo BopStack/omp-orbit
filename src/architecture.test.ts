@@ -3,11 +3,13 @@ import { it } from "@effect/vitest";
 import { HttpClient } from "effect/unstable/http";
 import { assert } from "riteway/vitest";
 import { describe } from "vitest";
+import { createOrbitRuntime, OrbitClients } from "./clients.ts";
 import { OrbitConfig } from "./config.ts";
-import { OrbitMcp, orbitMcpFor } from "./mcp.ts";
+import { OrbitMcp } from "./mcp.ts";
 import { createOrbitHandler } from "./protocol.ts";
 import {
 	BASE_URL,
+	EMPTY_ENV,
 	connection,
 	fakeHttp,
 	makeTree,
@@ -27,7 +29,8 @@ const readSources = async (directory: URL): Promise<ReadonlyArray<readonly [stri
 	return entries;
 };
 
-const FORBIDDEN_IMPORT = /from\s+["'](node:)?fs(\/promises)?["']|@bopstack\//;
+const FORBIDDEN_IMPORT =
+	/\bfrom\s+["'](node:)?fs(\/promises)?["']|\b(import|require)\(\s*["'](node:)?fs(\/promises)?["']|@bopstack\//;
 
 /** Names of the non-test .ts files directly under `directory` whose text matches FORBIDDEN_IMPORT. */
 const forbiddenImportsIn = async (directory: string): Promise<string[]> => {
@@ -48,8 +51,10 @@ describe("architecture", () => {
 	it("AC-8.1 given the tool and the handler on one config: should share one OrbitMcp, so initialize runs once", async () => {
 		const fake = fakeHttp(orbitResponder({ tools: { get_me: () => ({ text: '{"user":null}' }) } }));
 		const env = { ORBIT_TOKEN: TOKEN, ORBIT_URL: BASE_URL };
-		await executeOrbit({ op: "get_me" }, { cwd: "/tmp", env, layer: fake.layer });
-		const handler = await createOrbitHandler({ layer: fake.layer, env, fallbackCwd: () => "/tmp" });
+		const cwd = await makeTree({});
+		const runtime = createOrbitRuntime({ env, layer: fake.layer });
+		await executeOrbit({ op: "get_me" }, { cwd, runtime });
+		const handler = await createOrbitHandler({ runtime, fallbackCwd: () => cwd });
 		await handler.resolve(Object.assign(new URL("orbit://me"), { rawHost: "me" }));
 		const initializes = fake.requests.filter(
 			(request) => rpcOf(request).method === "initialize",
@@ -76,9 +81,11 @@ describe("architecture", () => {
 			),
 		);
 		const env = { ORBIT_TOKEN: TOKEN, ORBIT_URL: BASE_URL };
-		await executeOrbit({ op: "get_me" }, { cwd: "/tmp", env, layer });
-		await executeOrbit({ op: "get_me" }, { cwd: "/tmp", env, layer });
-		const handler = await createOrbitHandler({ layer, env, fallbackCwd: () => "/tmp" });
+		const cwd = await makeTree({});
+		const runtime = createOrbitRuntime({ env, layer });
+		await executeOrbit({ op: "get_me" }, { cwd, runtime });
+		await executeOrbit({ op: "get_me" }, { cwd, runtime });
+		const handler = await createOrbitHandler({ runtime, fallbackCwd: () => cwd });
 		await handler.resolve(Object.assign(new URL("orbit://me"), { rawHost: "me" }));
 		const initializes = seen.filter((request) => rpcOf(request).method === "initialize").length;
 		assert({
@@ -89,11 +96,22 @@ describe("architecture", () => {
 		});
 	});
 
-	it("AC-8.1 given the same client with the same url and token: should return the same OrbitMcp; a different url gets its own", () => {
+	it("AC-8.1 given one runtime and two configs: should return the same OrbitMcp for the same url and token, and another for a different url", async () => {
 		const fake = fakeHttp(orbitResponder());
-		const base = orbitMcpFor(connection(), fake.client);
-		const again = orbitMcpFor(connection(), fake.client);
-		const otherUrl = orbitMcpFor(connection({ url: "https://other.test" }), fake.client);
+		const sameCwd = await makeTree({ ".env": `ORBIT_TOKEN=${TOKEN}\nORBIT_URL=${BASE_URL}\n` });
+		const otherCwd = await makeTree({
+			".env": `ORBIT_TOKEN=${TOKEN}\nORBIT_URL=https://other.test\n`,
+		});
+		const runtime = createOrbitRuntime({ env: EMPTY_ENV, layer: fake.layer });
+		const [base, again, otherUrl] = await runtime.runPromise(
+			Effect.gen(function* () {
+				const clients = yield* OrbitClients;
+				const first = yield* clients.forCwd(sameCwd);
+				const second = yield* clients.forCwd(sameCwd);
+				const third = yield* clients.forCwd(otherCwd);
+				return [first.mcp, second.mcp, third.mcp] as const;
+			}),
+		);
 		assert({
 			given: "two lookups with identical config and one with another url",
 			should: "share the instance for identical config and not for another url",
@@ -102,14 +120,15 @@ describe("architecture", () => {
 		});
 	});
 
-	it.effect(
-		"AC-8.1 given OrbitConfig and HttpClient layers: should provide OrbitMcp through OrbitMcp.layer",
-		() => {
-			const fake = fakeHttp(orbitResponder());
-			const providers = OrbitMcp.layer.pipe(
-				Layer.provide(Layer.mergeAll(Layer.succeed(OrbitConfig, connection()), fake.layer)),
-			);
-			return Effect.gen(function* () {
+	it.layer(
+		OrbitMcp.layer.pipe(
+			Layer.provide(
+				Layer.mergeAll(Layer.succeed(OrbitConfig, connection()), fakeHttp(orbitResponder()).layer),
+			),
+		),
+	)("AC-8.1 given OrbitConfig and HttpClient layers", (test) => {
+		test.effect("should provide OrbitMcp through OrbitMcp.layer", () =>
+			Effect.gen(function* () {
 				const mcp = yield* OrbitMcp;
 				const tools = yield* mcp.listTools;
 				assert({
@@ -118,9 +137,9 @@ describe("architecture", () => {
 					actual: tools.tools.length,
 					expected: 34,
 				});
-			}).pipe(Effect.provide(providers));
-		},
-	);
+			}),
+		);
+	});
 
 	it("AC-8.2 given a module that imports fs dynamically or with require: should report it as a forbidden import", async () => {
 		const root = await makeTree({

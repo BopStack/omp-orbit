@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Redacted, Schema } from "effect";
 
 /** Configuration is missing or invalid (no token, bad ORBIT_URL). Never carries the token. */
 export class OrbitConfigError extends Schema.TaggedError<
@@ -53,5 +53,11 @@ export type OrbitError =
 	| OrbitInputError;
 
 /** Replaces every occurrence of a secret in text, so error messages can never echo it. */
-export const redact = (text: string, secret: string | undefined): string =>
-	secret === undefined || secret === "" ? text : text.split(secret).join("[redacted]");
+export const redact = (
+	text: string,
+	secret: string | Redacted.Redacted<string> | undefined,
+): string => {
+	const plain =
+		secret === undefined || typeof secret === "string" ? secret : Redacted.value(secret);
+	return plain === undefined || plain === "" ? text : text.split(plain).join("[redacted]");
+};

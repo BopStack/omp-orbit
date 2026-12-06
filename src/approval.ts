@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { isRecord } from "./json.ts";
 import { findTool, HELP_OP } from "./params.ts";
 
 export type ApprovalTier = "read" | "write" | "exec";
@@ -6,8 +6,6 @@ export type ApprovalTier = "read" | "write" | "exec";
 export type ApprovalDecision =
 	| ApprovalTier
 	| { readonly tier: "write"; readonly override: true; readonly reason: string };
-
-const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
 const reasonFor = (op: string, args: Readonly<Record<string, unknown>>): string => {
 	if (op === "delete_task") {

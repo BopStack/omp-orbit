@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 import { assert } from "riteway/vitest";
-import { FetchHttpClient } from "effect/unstable/http";
+import { createOrbitRuntime } from "./clients.ts";
 import { createOrbitHandler } from "./protocol.ts";
 import { executeOrbit } from "./tool.ts";
 
@@ -8,13 +8,14 @@ import { executeOrbit } from "./tool.ts";
 // ancestors include the .env that holds ORBIT_TOKEN. The token is never printed.
 const live = process.env["ORBIT_LIVE"] === "1";
 const cwd = process.cwd();
+const runtime = createOrbitRuntime();
 
 const internal = (href: string) => Object.assign(new URL(href), { rawHost: new URL(href).host });
 
 describe.skipIf(!live)("DOD-3 live, read-only", () => {
 	it("DOD-3 given the real server: should answer get_me and list_projects without an error result", async () => {
-		const me = await executeOrbit({ op: "get_me" }, { cwd });
-		const projects = await executeOrbit({ op: "list_projects" }, { cwd });
+		const me = await executeOrbit({ op: "get_me" }, { cwd, runtime });
+		const projects = await executeOrbit({ op: "list_projects" }, { cwd, runtime });
 		assert({
 			given: "get_me and list_projects against the live server",
 			should: "return a non-error text result for both",
@@ -28,11 +29,8 @@ describe.skipIf(!live)("DOD-3 live, read-only", () => {
 	});
 
 	it("DOD-3 given the real server: should render orbit://projects and orbit://task/<first identifier>", async () => {
-		const handler = await createOrbitHandler({
-			layer: FetchHttpClient.layer,
-			fallbackCwd: () => cwd,
-		});
-		const tasks = await executeOrbit({ op: "list_tasks", limit: 1 }, { cwd });
+		const handler = await createOrbitHandler({ runtime, fallbackCwd: () => cwd });
+		const tasks = await executeOrbit({ op: "list_tasks", limit: 1 }, { cwd, runtime });
 		const structured = tasks.details?.structuredContent as
 			| { items?: ReadonlyArray<{ identifier?: string }> }
 			| undefined;
