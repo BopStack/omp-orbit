@@ -1,7 +1,8 @@
-import { Effect, type Layer } from "effect";
+import { Effect, Schema, type Layer } from "effect";
 import { FetchHttpClient, type HttpClient } from "effect/unstable/http";
 import { renderCatalog } from "../src/catalog-render.ts";
 import { createOrbitRuntime, OrbitClients } from "../src/clients.ts";
+import { parseJson } from "../src/json.ts";
 
 export interface CatalogSyncOptions {
 	readonly cwd: string;
@@ -15,11 +16,12 @@ export interface CatalogSyncOptions {
 	readonly error: (line: string) => void;
 }
 
-/** Tool names sit at the first indent level of the rendered catalog array (`    "name": "<op>"`). */
-const TOOL_NAME_LINE = /^ {4}"name": "([^"]+)"/gm;
-
-const namesIn = (text: string): Set<string> =>
-	new Set([...text.matchAll(TOOL_NAME_LINE)].map((match) => match[1] ?? ""));
+/** Tool names of the previous catalog: the JSON array its generator wrote after `catalog =`. */
+const NamedTools = Schema.Array(Schema.Struct({ name: Schema.String }));
+const namesIn = (text: string): Set<string> => {
+	const json = parseJson(text.slice(text.indexOf("= ") + 2, text.lastIndexOf(";")));
+	return new Set(Schema.is(NamedTools)(json) ? json.map((tool) => tool.name) : []);
+};
 
 const byName = (a: { readonly name: string }, b: { readonly name: string }): number =>
 	a.name < b.name ? -1 : a.name > b.name ? 1 : 0;

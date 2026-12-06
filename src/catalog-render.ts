@@ -26,7 +26,10 @@ const ToolSchema = Schema.Struct({
 	}),
 });
 
-/** The `tools/list` result, as Orbit returns it (extra keys such as ttlMs are ignored). */
+/**
+ * The `tools/list` result, as Orbit returns it. Local, not `McpSchema.ListToolsResult`: this requires all four
+ * annotation booleans, which approval and the catalog depend on. Extra keys such as ttlMs are ignored.
+ */
 export const ListToolsPayloadSchema = Schema.Struct({ tools: Schema.Array(ToolSchema) });
 
 export type ListToolsPayload = typeof ListToolsPayloadSchema.Type;

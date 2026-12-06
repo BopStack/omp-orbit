@@ -69,7 +69,7 @@ Only the params an op declares are sent. An undeclared param, or a missing requi
 | `update_doc` | destructive | page_id, expected_version |
 | `update_task` | destructive | task_id, expected_version |
 
-The table is generated from `src/catalog.ts`; `bun run catalog:sync` refreshes it from the live server.
+The table mirrors `src/catalog.ts`. After `bun run catalog:sync` adds or removes ops, update this table by hand.
 
 ## `orbit://` views
 

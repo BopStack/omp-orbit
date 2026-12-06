@@ -43,7 +43,7 @@ export interface OrbitMcpShape {
 
 /** The Orbit MCP client of the current call's connection, provided per call by the session. */
 export class OrbitMcp extends Context.Service<OrbitMcp, OrbitMcpShape>()("omp-orbit/OrbitMcp") {
-	/** Builds the client from the OrbitConfig and HttpClient in scope. */
+	/** Builds the client from the OrbitConfig and HttpClient in scope. Production provides OrbitMcp per call (see withSession); this layer serves tests and composition. */
 	static readonly layer = Layer.effect(
 		OrbitMcp,
 		Effect.gen(function* () {

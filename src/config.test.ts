@@ -3,9 +3,10 @@ import { it } from "@effect/vitest";
 import { assert } from "riteway/vitest";
 import { describe } from "vitest";
 import { DEFAULT_ORBIT_URL, parseDotEnv, resolveConfig } from "./config.ts";
-import { EMPTY_ENV, makeTree, TOKEN } from "./test-support.ts";
+import { assertNoAncestorEnv, EMPTY_ENV, makeTree, TOKEN } from "./test-support.ts";
 
 const CWD = await makeTree({});
+await assertNoAncestorEnv(CWD);
 
 describe("resolveConfig()", () => {
 	it.effect(

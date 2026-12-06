@@ -2,6 +2,7 @@
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/unstable/http";
 import { afterAll } from "vitest";
+import { dirname, join } from "node:path";
 import type { OrbitConfigValue } from "./config.ts";
 
 export const TOKEN = "tok-SECRET-123";
@@ -185,6 +186,19 @@ const trees: string[] = [];
 afterAll(async () => {
 	await Promise.all(trees.map((root) => Bun.$`rm -rf ${root}`.quiet()));
 });
+
+/** Fails when a .env above the test trees exists: resolveConfig would read it in the no-token tests. Only stats the file. */
+export const assertNoAncestorEnv = async (dir: string): Promise<void> => {
+	for (let current = dirname(dir); ; current = dirname(current)) {
+		const file = join(current, ".env");
+		if (await Bun.file(file).exists()) {
+			throw new Error(
+				`${file} exists above the test trees; the no-token tests would read it. Move it aside to run them.`,
+			);
+		}
+		if (dirname(current) === current) return;
+	}
+};
 
 /** A temporary directory tree with the given files (relative path → content). */
 export const makeTree = async (files: Readonly<Record<string, string>>): Promise<string> => {

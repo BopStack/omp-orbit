@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type {
 	InternalResource,
 	InternalUrl,
@@ -6,7 +6,7 @@ import type {
 } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { OrbitClients, type OrbitRuntime, withSession } from "./clients.ts";
 import { OrbitConfig } from "./config.ts";
-import { type OrbitError, OrbitHttpError, OrbitInputError } from "./errors.ts";
+import { type OrbitError, OrbitHttpError, OrbitInputError, redact } from "./errors.ts";
 import { parseJson } from "./json.ts";
 import { OrbitMcp, type ToolOutcome } from "./mcp.ts";
 import { type OrbitRoute, parseOrbitUrl, USAGE } from "./url.ts";
@@ -58,7 +58,10 @@ interface View {
 	readonly notes?: ReadonlyArray<string>;
 }
 
-type ViewEffect = Effect.Effect<View, OrbitError, OrbitMcp | OrbitConfig>;
+/** A view's main payload does not match its schema: the view ends with the raw answer instead. */
+class RawAnswer extends Data.TaggedError("RawAnswer")<{ readonly view: View }> {}
+
+type ViewEffect = Effect.Effect<View, OrbitError | RawAnswer, OrbitMcp | OrbitConfig>;
 
 const INDEX = [
 	"# orbit://",
@@ -225,9 +228,6 @@ const queryOf = (
 	return params.toString();
 };
 
-const shapeError = (op: string) =>
-	new OrbitHttpError({ message: `Orbit's ${op} result has an unexpected shape.` });
-
 /** Calls one op on the OrbitMcp provided for this call. */
 const callOp = Effect.fnUntraced(function* (op: string, args: Record<string, string | number>) {
 	const mcp = yield* OrbitMcp;
@@ -238,22 +238,32 @@ const callOp = Effect.fnUntraced(function* (op: string, args: Record<string, str
 const decodeOutcome = <A>(schema: Schema.Codec<A, unknown>, outcome: ToolOutcome) =>
 	Schema.decodeUnknownEffect(schema)(outcome.structuredContent ?? parseJson(outcome.text));
 
-/** Calls one op and decodes its answer; a shape mismatch fails the view with a shape error. */
+/** Calls one op and decodes its answer; a shape mismatch fails with the op, the schema detail and no token text. */
 const callAs = <A>(
 	op: string,
 	args: Record<string, string | number>,
 	schema: Schema.Codec<A, unknown>,
-): Effect.Effect<A, OrbitError, OrbitMcp> =>
-	callOp(op, args).pipe(
-		Effect.flatMap((outcome) =>
-			decodeOutcome(schema, outcome).pipe(Effect.mapError(() => shapeError(op))),
-		),
-	);
+): Effect.Effect<A, OrbitError, OrbitMcp | OrbitConfig> =>
+	Effect.gen(function* () {
+		const outcome = yield* callOp(op, args);
+		const config = yield* OrbitConfig;
+		return yield* decodeOutcome(schema, outcome).pipe(
+			Effect.mapError(
+				(error) =>
+					new OrbitHttpError({
+						message: redact(
+							`Orbit's ${op} result has an unexpected shape: ${error.message}`,
+							config.token,
+						),
+					}),
+			),
+		);
+	});
 
 /** A lookup that may fail without failing the view: its caller falls back to raw ids or a note. */
 const optional = <A>(
-	effect: Effect.Effect<A, OrbitError, OrbitMcp>,
-): Effect.Effect<A | undefined, never, OrbitMcp> =>
+	effect: Effect.Effect<A, OrbitError, OrbitMcp | OrbitConfig>,
+): Effect.Effect<A | undefined, never, OrbitMcp | OrbitConfig> =>
 	effect.pipe(Effect.orElseSucceed(() => undefined));
 
 interface Page<A> {
@@ -267,7 +277,7 @@ const allPages = <A>(
 	args: Record<string, string>,
 	schema: Schema.Codec<Page<A>, unknown>,
 	limit = Number.POSITIVE_INFINITY,
-): Effect.Effect<A[], OrbitError, OrbitMcp> =>
+): Effect.Effect<A[], OrbitError, OrbitMcp | OrbitConfig> =>
 	Effect.gen(function* () {
 		const items: A[] = [];
 		let cursor: string | undefined;
@@ -282,7 +292,11 @@ const allPages = <A>(
 
 const resolveProject = (
 	ref: string,
-): Effect.Effect<{ readonly id: string; readonly key: string }, OrbitError, OrbitMcp> =>
+): Effect.Effect<
+	{ readonly id: string; readonly key: string },
+	OrbitError,
+	OrbitMcp | OrbitConfig
+> =>
 	Effect.gen(function* () {
 		const page = yield* callAs("list_projects", {}, ProjectPage);
 		const lower = ref.toLowerCase();
@@ -323,7 +337,7 @@ const memberNames = optional(allPages("list_members", {}, MemberPage)).pipe(
 const tasksView = (route: Extract<OrbitRoute, { kind: "tasks" }>): ViewEffect =>
 	Effect.gen(function* () {
 		const project = route.project === undefined ? undefined : yield* resolveProject(route.project);
-		const page = yield* callAs(
+		const page = yield* primaryAs(
 			"list_tasks",
 			argsOf({
 				project_id: project?.id,
@@ -407,6 +421,24 @@ const rawView = (outcome: ToolOutcome): string =>
 		"",
 	].join("\n");
 
+/** Calls a view's main op. A payload that does not match ends the view with the raw answer instead of failing. */
+const primaryAs = <A>(
+	op: string,
+	args: Record<string, string | number>,
+	schema: Schema.Codec<A, unknown>,
+): Effect.Effect<A, OrbitError | RawAnswer, OrbitMcp | OrbitConfig> =>
+	Effect.gen(function* () {
+		const outcome = yield* callOp(op, args);
+		return yield* decodeOutcome(schema, outcome).pipe(
+			Effect.mapError(
+				() =>
+					new RawAnswer({
+						view: { content: rawView(outcome), notes: ["Live", "Unrecognised shape"] },
+					}),
+			),
+		);
+	});
+
 const taskView = (route: Extract<OrbitRoute, { kind: "task" }>): ViewEffect =>
 	Effect.gen(function* () {
 		const outcome = yield* callOp("get_task", { task_id: route.ref });
@@ -466,7 +498,7 @@ const taskView = (route: Extract<OrbitRoute, { kind: "task" }>): ViewEffect =>
 const docView = (route: Extract<OrbitRoute, { kind: "doc" }>): ViewEffect =>
 	Effect.gen(function* () {
 		const config = yield* OrbitConfig;
-		const doc = yield* callAs("get_doc", { page_id: route.id }, DocSchema);
+		const doc = yield* primaryAs("get_doc", { page_id: route.id }, DocSchema);
 		const content = renderDoc({
 			id: doc.id,
 			title: doc.title,
@@ -482,7 +514,7 @@ const docView = (route: Extract<OrbitRoute, { kind: "doc" }>): ViewEffect =>
 const docsView = (route: Extract<OrbitRoute, { kind: "docs" }>): ViewEffect =>
 	Effect.gen(function* () {
 		const project = route.project === undefined ? undefined : yield* resolveProject(route.project);
-		const page = yield* callAs("list_docs", argsOf({ project_id: project?.id }), DocPage);
+		const page = yield* primaryAs("list_docs", argsOf({ project_id: project?.id }), DocPage);
 		const nodes: DocTreeNode[] = page.items.map((doc) => ({
 			id: doc.id,
 			title: doc.title,
@@ -511,7 +543,7 @@ const optionsOf = (property: Schema.Schema.Type<typeof PropertySchema>): string 
 
 const databaseView = (route: Extract<OrbitRoute, { kind: "database" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const database = yield* callAs("get_database", { database_id: route.id }, DatabaseSchema);
+		const database = yield* primaryAs("get_database", { database_id: route.id }, DatabaseSchema);
 		const content = renderDatabase({
 			id: database.id,
 			title: database.title,
@@ -532,7 +564,7 @@ const databaseView = (route: Extract<OrbitRoute, { kind: "database" }>): ViewEff
 
 const rowsView = (route: Extract<OrbitRoute, { kind: "rows" }>): ViewEffect =>
 	Effect.gen(function* () {
-		const database = yield* callAs("get_database", { database_id: route.id }, DatabaseSchema);
+		const database = yield* primaryAs("get_database", { database_id: route.id }, DatabaseSchema);
 		const page = yield* callAs(
 			"query_database",
 			argsOf({
@@ -562,7 +594,7 @@ const rowsView = (route: Extract<OrbitRoute, { kind: "rows" }>): ViewEffect =>
 
 const meView = (): ViewEffect =>
 	Effect.gen(function* () {
-		const me = yield* callAs("get_me", {}, MePayload);
+		const me = yield* primaryAs("get_me", {}, MePayload);
 		const content = renderMe({
 			user: {
 				displayName: me.user?.display_name ?? "service account",
@@ -578,7 +610,7 @@ const meView = (): ViewEffect =>
 
 const projectsView = (): ViewEffect =>
 	Effect.gen(function* () {
-		const page = yield* callAs("list_projects", {}, ProjectPage);
+		const page = yield* primaryAs("list_projects", {}, ProjectPage);
 		const projects = page.items.map((project) => ({
 			key: project.key,
 			name: project.name,
@@ -587,7 +619,7 @@ const projectsView = (): ViewEffect =>
 		return { content: renderProjects(projects), notes: ["Live"] };
 	});
 
-const viewFor = (route: OrbitRoute): ViewEffect => {
+const routeView = (route: OrbitRoute): ViewEffect => {
 	if (route.kind === "index") return Effect.succeed({ content: INDEX });
 	if (route.kind === "me") return meView();
 	if (route.kind === "projects") return projectsView();
@@ -598,6 +630,10 @@ const viewFor = (route: OrbitRoute): ViewEffect => {
 	if (route.kind === "database") return databaseView(route);
 	return rowsView(route);
 };
+
+/** The view for a route. A payload that does not match ends the view with the raw answer. */
+const viewFor = (route: OrbitRoute): Effect.Effect<View, OrbitError, OrbitMcp | OrbitConfig> =>
+	routeView(route).pipe(Effect.catchTag("RawAnswer", (raw) => Effect.succeed(raw.view)));
 
 /** Builds the `orbit://` handler. No request is sent until a view resolves. */
 export const createOrbitHandler = async (

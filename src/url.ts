@@ -79,7 +79,9 @@ export const parseOrbitUrl = (href: string): ParsedOrbitUrl => {
 	if (url.protocol !== "orbit:" || !url.href.startsWith("orbit://"))
 		return fail(`Not an orbit:// URL: ${href}`);
 
-	const rawSegments = url.pathname === "" ? [] : url.pathname.slice(1).split("/");
+	// One trailing slash is harmless; a doubled slash is an empty segment.
+	const path = url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
+	const rawSegments = path === "" ? [] : path.slice(1).split("/");
 	if (rawSegments.some((raw) => raw === "")) return fail(`Empty path segment in ${href}`);
 	const segments: string[] = [];
 	for (const raw of rawSegments) {
