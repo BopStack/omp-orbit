@@ -286,4 +286,57 @@ describe("OrbitMcp requests", () => {
 				});
 			}),
 	);
+
+	it.effect(
+		"AC-2.1 given an initialize answer without protocolVersion: should fail with OrbitHttpError naming the initialize result",
+		() =>
+			Effect.gen(function* () {
+				const answer = orbitResponder();
+				const fake = fakeHttp((request) => {
+					if (rpcOf(request).method !== "initialize") return answer(request);
+					return new Response(
+						JSON.stringify({ jsonrpc: "2.0", id: rpcOf(request).id, result: { capabilities: {} } }),
+						{ headers: { "content-type": "application/json" } },
+					);
+				});
+				const outcome = yield* orbitMcpFor(connection(), fake.client)
+					.callTool("get_me", {})
+					.pipe(
+						Effect.match({
+							onFailure: (error) => [error._tag, error.message.includes("initialize")],
+							onSuccess: () => ["succeeded", false],
+						}),
+					);
+				assert({
+					given: "initialize answering a result with no protocolVersion or serverInfo",
+					should: "fail the call with OrbitHttpError whose message names the initialize result",
+					actual: outcome,
+					expected: ["OrbitHttpError", true],
+				});
+			}),
+	);
+
+	it.effect(
+		"AC-2.6 given a transport failure with a cause: should name the cause in the OrbitHttpError message",
+		() =>
+			Effect.gen(function* () {
+				const broken = fakeHttp(() =>
+					Promise.reject(new Error("getaddrinfo ENOTFOUND orbit.test")),
+				);
+				const outcome = yield* orbitMcpFor(connection(), broken.client)
+					.callTool("get_me", {})
+					.pipe(
+						Effect.match({
+							onFailure: (error) => [error._tag, error.message.includes("ENOTFOUND")],
+							onSuccess: () => ["succeeded", false],
+						}),
+					);
+				assert({
+					given: "a connection that fails with a DNS error",
+					should: "fail with OrbitHttpError whose message names the cause",
+					actual: outcome,
+					expected: ["OrbitHttpError", true],
+				});
+			}),
+	);
 });

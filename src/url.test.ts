@@ -106,4 +106,18 @@ describe("parseOrbitUrl()", () => {
 			expected: bad.map(() => true),
 		});
 	});
+
+	it("AC-7.2 given an empty path segment or a URL outside orbit://: should fail with the usage line", () => {
+		const bad = ["orbit://db//rows", "orbit://me/", "orbit://doc/", "orbit:", "orbit:me"];
+		assert({
+			given:
+				"a doubled slash in db//rows, a trailing slash, an empty doc id, and non orbit:// forms",
+			should: "fail each with a message that includes the usage line",
+			actual: bad.map((href) => {
+				const parsed = parseOrbitUrl(href);
+				return !parsed.ok && parsed.message.includes("orbit://tasks?project=");
+			}),
+			expected: bad.map(() => true),
+		});
+	});
 });

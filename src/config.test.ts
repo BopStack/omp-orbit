@@ -197,6 +197,23 @@ describe("resolveConfig()", () => {
 				});
 			}),
 	);
+
+	it.effect(
+		"AC-1.4 given an ORBIT_URL with a query, a fragment and a trailing slash: should keep only the origin and path",
+		() =>
+			Effect.gen(function* () {
+				const config = yield* resolveConfig({
+					cwd: "/tmp",
+					env: { ORBIT_TOKEN: TOKEN, ORBIT_URL: "https://orbit.example/?token=x#frag" },
+				});
+				assert({
+					given: "ORBIT_URL=https://orbit.example/?token=x#frag",
+					should: "store https://orbit.example, so that /mcp is appended to the origin",
+					actual: config.url,
+					expected: "https://orbit.example",
+				});
+			}),
+	);
 });
 
 describe("parseDotEnv()", () => {

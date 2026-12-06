@@ -82,4 +82,41 @@ describe("runCatalogSync()", () => {
 			expected: { code: 1, mentionsToken: false, mentionsAuth: true, target: "untouched" },
 		});
 	});
+
+	it("AC-3.3 given a live tools/list in an unsorted order: should also rewrite the fixture snapshot sorted by name", async () => {
+		const root = await makeTree({});
+		const target = `${root}/catalog.ts`;
+		const fixturePath = `${root}/tools-list.json`;
+		const reversed = {
+			...fixture,
+			tools: [...fixture.tools].sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0)),
+		};
+		const fake = fakeHttp(orbitResponder({ toolsList: reversed }));
+		const code = await runCatalogSync({
+			cwd: root,
+			env,
+			target,
+			fixture: fixturePath,
+			layer: fake.layer,
+			log: () => {},
+			error: () => {},
+		});
+		const written = (await Bun.file(fixturePath).exists())
+			? ((await Bun.file(fixturePath).json()) as {
+					readonly tools: ReadonlyArray<{ readonly name: string }>;
+				})
+			: undefined;
+		assert({
+			given: "a live server that lists its tools in reverse name order",
+			should: "exit 0 and write the fixture with its tools sorted by name",
+			actual: {
+				code,
+				names: written?.tools.map((tool) => tool.name),
+			},
+			expected: {
+				code: 0,
+				names: fixture.tools.map((tool) => tool.name).sort(),
+			},
+		});
+	});
 });

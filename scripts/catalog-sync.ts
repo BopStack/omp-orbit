@@ -9,6 +9,8 @@ export interface CatalogSyncOptions {
 	readonly env: Readonly<Record<string, string | undefined>>;
 	/** The catalog file to rewrite, e.g. src/catalog.ts. */
 	readonly target: string;
+	/** The tools/list snapshot to rewrite, e.g. test/fixtures/tools-list.json. */
+	readonly fixture?: string;
 	readonly layer: Layer.Layer<HttpClient.HttpClient>;
 	readonly log: (line: string) => void;
 	readonly error: (line: string) => void;

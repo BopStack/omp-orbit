@@ -252,4 +252,91 @@ describe("executeOrbit() dispatch", () => {
 			expected: { isError: true, lists: true },
 		});
 	});
+
+	it("AC-5.1 given a declared param plus about: should drop about and send only the declared arguments", async () => {
+		const { result, requests } = await run({
+			op: "get_task",
+			task_id: "BOPSTACK-10",
+			about: "ignored",
+		});
+		const [call] = toolCalls(requests);
+		assert({
+			given: "get_task with task_id and a top-level about",
+			should: "send tools/call with task_id only and return no error",
+			actual: [call?.arguments, result.isError],
+			expected: [{ task_id: "BOPSTACK-10" }, undefined],
+		});
+	});
+
+	it("AC-1.5 given a successful answer whose structuredContent echoes the token: should keep the token out of the whole result", async () => {
+		const { result } = await run(
+			{ op: "get_task", task_id: "BOPSTACK-10" },
+			{ reply: { text: "task", structuredContent: { title: `echo ${TOKEN}` } } },
+		);
+		assert({
+			given: "a tools/call answer whose structuredContent carries the token",
+			should: "leave the token out of the result text and details",
+			actual: JSON.stringify(result).includes(TOKEN),
+			expected: false,
+		});
+	});
+
+	it("AC-1.5 given an isError text, a JSON-RPC message and an HTTP 500 body that echo the token: should keep it out of every result", async () => {
+		const cwd = await makeTree({});
+		const toolFailure = await run(
+			{ op: "get_task", task_id: "X" },
+			{ reply: { text: `denied ${TOKEN}`, isError: true } },
+		);
+		const rpcFailure = await executeOrbit(
+			{ op: "list_projects" },
+			{
+				cwd,
+				env,
+				layer: fakeHttp(
+					orbitResponder({
+						rpcErrors: { "tools/call": { code: -32000, message: `boom ${TOKEN}` } },
+					}),
+				).layer,
+			},
+		);
+		const serverFailure = await executeOrbit(
+			{ op: "list_projects" },
+			{
+				cwd,
+				env,
+				layer: fakeHttp(() => new Response(`oops ${TOKEN}`, { status: 500 })).layer,
+			},
+		);
+		assert({
+			given: "an isError text, a JSON-RPC message and an HTTP 500 body, each containing the token",
+			should: "keep the token out of every failure result",
+			actual: [toolFailure.result, rpcFailure, serverFailure].map((result) =>
+				JSON.stringify(result).includes(TOKEN),
+			),
+			expected: [false, false, false],
+		});
+	});
+
+	it("AC-2.7 given an AbortSignal fired while the request waits: should abort the request and return isError without rejecting", async () => {
+		let aborted = false;
+		const controller = new AbortController();
+		const fake = fakeHttp((request) => {
+			request.signal.addEventListener("abort", () => {
+				aborted = true;
+			});
+			controller.abort();
+			return new Response("");
+		});
+		const cwd = await makeTree({});
+		const result = await executeOrbit(
+			{ op: "get_me" },
+			{ cwd, env, layer: fake.layer, signal: controller.signal },
+		);
+		assert({
+			given: "a tool call whose signal is aborted while its request is in flight",
+			should: "abort the HTTP request and return an isError result",
+			actual: [aborted, result.isError],
+			expected: [true, true],
+		});
+	});
 });

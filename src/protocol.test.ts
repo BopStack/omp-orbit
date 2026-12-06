@@ -429,4 +429,144 @@ describe("orbit:// handler", () => {
 			expected: [true, true, true],
 		});
 	});
+
+	it("AC-7.3 given members on two pages and an assignee only on page two: should show that display name, not the id", async () => {
+		const { handler } = await setup({
+			...taskTools,
+			get_task: () => reply({ ...task, assignee_ids: ["u2"], parent_task_id: null }),
+			list_members: (args) =>
+				args["cursor"] === "m2"
+					? reply({ items: [{ user_id: "u2", display_name: "Bob" }], next_cursor: null })
+					: reply({ items: [{ user_id: "u1", display_name: "Ana" }], next_cursor: "m2" }),
+		});
+		const resource = await handler.resolve(internal("orbit://BOPSTACK-10"));
+		assert({
+			given: "list_members with a second page holding u2, and a task assigned to u2",
+			should: "follow next_cursor and render Bob as the assignee",
+			actual: resource.content.includes("- **Assignees:** Bob"),
+			expected: true,
+		});
+	});
+
+	it("AC-7.3 given list_comments answering isError: should still render the task and note Comments unavailable", async () => {
+		const { handler } = await setup({
+			...taskTools,
+			list_comments: () => ({ text: "comments are down", isError: true }),
+		});
+		const resource = await handler.resolve(internal("orbit://BOPSTACK-10"));
+		assert({
+			given: "a task whose comment lookup fails",
+			should: "render the task heading and note Comments unavailable",
+			actual: {
+				heading: resource.content.startsWith("# BOPSTACK-10: Fix login\n"),
+				notes: resource.notes ?? [],
+			},
+			expected: { heading: true, notes: ["Live", "Comments unavailable"] },
+		});
+	});
+
+	it("AC-7.3 given a comment whose body is null: should render that comment with an empty body", async () => {
+		const { handler } = await setup({
+			...taskTools,
+			list_comments: () =>
+				reply({
+					items: [{ id: "c1", author_id: "u1", body: null, created_at: "2026-12-02T11:00:00Z" }],
+					next_cursor: null,
+				}),
+		});
+		const resource = await handler.resolve(internal("orbit://BOPSTACK-10"));
+		assert({
+			given: "one comment with body null",
+			should: "render the comment under its author heading and still render the task",
+			actual: [
+				resource.content.includes("### Ana · 2026-12-02T11:00:00Z"),
+				resource.content.includes("# BOPSTACK-10: Fix login"),
+			],
+			expected: [true, true],
+		});
+	});
+
+	it("AC-7.3 given a task answer that does not match the expected shape: should show the raw JSON with an Unrecognised shape note", async () => {
+		const { handler } = await setup({
+			get_task: () => reply({ identifier: "BOPSTACK-10", weird: true }),
+		});
+		const resource = await handler.resolve(internal("orbit://BOPSTACK-10"));
+		assert({
+			given: "get_task answering JSON without the task fields",
+			should: "return the raw JSON in a fenced block and note Unrecognised shape",
+			actual: {
+				fenced:
+					resource.content.startsWith("```json\n") && resource.content.includes('"weird": true'),
+				notes: resource.notes ?? [],
+			},
+			expected: { fenced: true, notes: ["Live", "Unrecognised shape"] },
+		});
+	});
+
+	it("AC-7.9 given no token in the fallback cwd and one in the resolve cwd: should resolve the config from context.cwd", async () => {
+		const fake = fakeHttp(
+			orbitResponder({
+				tools: { get_me: () => reply({ user: null, workspace: { name: "Home" } }) },
+			}),
+		);
+		const fallback = await makeTree({});
+		const project = await makeTree({ ".env": `ORBIT_TOKEN=${TOKEN}\nORBIT_URL=${BASE_URL}\n` });
+		const handler = await createOrbitHandler({
+			layer: fake.layer,
+			env: EMPTY_ENV,
+			fallbackCwd: () => fallback,
+		});
+		const resource = await handler.resolve(internal("orbit://me"), { cwd: project });
+		assert({
+			given:
+				"no token in the environment or the fallback cwd, and a .env with a token in the resolve cwd",
+			should: "call Orbit with that config and render the account",
+			actual: [resource.content.includes("- **Workspace:** Home"), fake.requests[0]?.url],
+			expected: [true, `${BASE_URL}/mcp`],
+		});
+	});
+
+	it("AC-7.9 given a context.signal aborted while a resolve waits: should abort the in-flight request and reject", async () => {
+		let aborted = false;
+		const controller = new AbortController();
+		const fake = fakeHttp((request) => {
+			request.signal.addEventListener("abort", () => {
+				aborted = true;
+			});
+			controller.abort();
+			return new Response("");
+		});
+		const root = await makeTree({});
+		const handler = await createOrbitHandler({ layer: fake.layer, env, fallbackCwd: () => root });
+		const error = await handler
+			.resolve(internal("orbit://me"), { signal: controller.signal })
+			.catch((caught: unknown) => caught);
+		assert({
+			given: "a resolve whose signal is aborted while the request waits",
+			should: "abort the HTTP request and reject with an Error",
+			actual: [aborted, error instanceof Error],
+			expected: [true, true],
+		});
+	});
+
+	it("AC-1.5 given a doc whose structured title and markdown echo the token: should keep the token out of the resource", async () => {
+		const { handler } = await setup({
+			get_doc: () =>
+				reply({
+					id: "d1",
+					title: `Plan ${TOKEN}`,
+					kind: "page",
+					version: 1,
+					updated_at: null,
+					markdown: `Body ${TOKEN}`,
+				}),
+		});
+		const resource = await handler.resolve(internal("orbit://doc/d1"));
+		assert({
+			given: "get_doc answering structuredContent with the token in its title and markdown",
+			should: "leave the token out of the resource content and notes",
+			actual: JSON.stringify(resource).includes(TOKEN),
+			expected: false,
+		});
+	});
 });
