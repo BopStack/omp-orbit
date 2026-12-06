@@ -107,8 +107,17 @@ describe("parseOrbitUrl()", () => {
 		});
 	});
 
+	it("AC-7.2 given a single trailing slash: should parse exactly like the URL without it", () => {
+		assert({
+			given: "orbit://me/, orbit://projects/ and orbit://db/x1/",
+			should: "parse each like the URL without its trailing slash",
+			actual: [routeOf("orbit://me/"), routeOf("orbit://projects/"), routeOf("orbit://db/x1/")],
+			expected: [routeOf("orbit://me"), routeOf("orbit://projects"), routeOf("orbit://db/x1")],
+		});
+	});
+
 	it("AC-7.2 given an empty path segment or a URL outside orbit://: should fail with the usage line", () => {
-		const bad = ["orbit://db//rows", "orbit://me/", "orbit://doc/", "orbit:", "orbit:me"];
+		const bad = ["orbit://db//rows", "orbit://doc/", "orbit://tasks//", "orbit:", "orbit:me"];
 		assert({
 			given:
 				"a doubled slash in db//rows, a trailing slash, an empty doc id, and non orbit:// forms",

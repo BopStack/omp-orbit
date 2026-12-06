@@ -510,6 +510,44 @@ describe("orbit:// handler", () => {
 		});
 	});
 
+	it("AC-7.5 given a get_doc answer that does not match the doc shape: should show the raw JSON with an Unrecognised shape note", async () => {
+		const { handler } = await setup({
+			get_doc: () => reply({ id: "d1", weird: true }),
+		});
+		const resource = await handler.resolve(internal("orbit://doc/d1"));
+		assert({
+			given: "get_doc answering JSON without the doc fields",
+			should: "return the raw JSON in a fenced block and note Unrecognised shape",
+			actual: {
+				fenced:
+					resource.content.startsWith("```json\n") && resource.content.includes('"weird": true'),
+				notes: resource.notes ?? [],
+			},
+			expected: { fenced: true, notes: ["Live", "Unrecognised shape"] },
+		});
+	});
+
+	it("AC-7.10 given a query_database answer that does not match the rows shape: should fail with the schema detail, never the token text", async () => {
+		const { handler } = await setup({
+			get_database: () => reply({ id: "x1", title: "Bugs", properties: [] }),
+			query_database: () => reply({ items: TOKEN }),
+		});
+		const error = await handler
+			.resolve(internal("orbit://db/x1/rows"))
+			.catch((caught: unknown) => caught);
+		const message = error instanceof Error ? error.message : "";
+		assert({
+			given: "a rows answer whose items is a string that echoes the token",
+			should: "name query_database and the field in the error, and leave the token out",
+			actual: [
+				message.includes("query_database"),
+				message.includes("items"),
+				message.includes(TOKEN),
+			],
+			expected: [true, true, false],
+		});
+	});
+
 	it("AC-7.9 given no token in the fallback cwd and one in the resolve cwd: should resolve the config from context.cwd", async () => {
 		const fake = fakeHttp(
 			orbitResponder({
