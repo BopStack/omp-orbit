@@ -1,6 +1,6 @@
 // Shared fakes for unit tests. No network: an in-memory HttpClient answers Orbit's JSON-RPC surface.
 import { Effect, Layer, Redacted, Schema } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/unstable/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/unstable/http";
 import type { OrbitConfigValue } from "./config.ts";
 
 export const TOKEN = "tok-SECRET-123";
@@ -65,7 +65,8 @@ const CallParams = Schema.Struct({
 });
 
 /** The JSON-RPC calls a recorded request carried, for assertions. */
-export const rpcOf = (request: RecordedRequest) => Schema.decodeUnknownSync(RpcRequest)(request.body);
+export const rpcOf = (request: RecordedRequest) =>
+	Schema.decodeUnknownSync(RpcRequest)(request.body);
 
 export const callOf = (request: RecordedRequest) =>
 	Schema.decodeUnknownSync(CallParams)(rpcOf(request).params);
@@ -89,7 +90,9 @@ export interface FakeRpcError {
 
 export interface OrbitFakeOptions {
 	/** Tool name → reply. Missing tools answer with JSON-RPC "Unknown tool". */
-	readonly tools?: Readonly<Record<string, (args: Readonly<Record<string, unknown>>) => FakeToolReply>>;
+	readonly tools?: Readonly<
+		Record<string, (args: Readonly<Record<string, unknown>>) => FakeToolReply>
+	>;
 	/** Method or tool name → JSON-RPC error. */
 	readonly rpcErrors?: Readonly<Record<string, FakeRpcError>>;
 	/** Answer every POST with this HTTP status and an empty body. */
@@ -124,9 +127,12 @@ export const orbitResponder =
 		const message = { jsonrpc: "2.0", id: rpc.id, ...outcome };
 		if (options.sse) {
 			const noise = JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: {} });
-			return new Response(`event: message\ndata: ${noise}\n\nevent: message\ndata: ${JSON.stringify(message)}\n\n`, {
-				headers: { "content-type": "text/event-stream", ...options.headers },
-			});
+			return new Response(
+				`event: message\ndata: ${noise}\n\nevent: message\ndata: ${JSON.stringify(message)}\n\n`,
+				{
+					headers: { "content-type": "text/event-stream", ...options.headers },
+				},
+			);
 		}
 		return jsonResponse(message, options.headers ?? {});
 	};
@@ -162,7 +168,9 @@ const dispatch = (
 		return {
 			result: {
 				content: texts.map((text) => ({ type: "text", text })),
-				...(reply.structuredContent === undefined ? {} : { structuredContent: reply.structuredContent }),
+				...(reply.structuredContent === undefined
+					? {}
+					: { structuredContent: reply.structuredContent }),
 				isError: reply.isError ?? false,
 			},
 		};

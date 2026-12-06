@@ -2,7 +2,14 @@ import { Schema } from "effect";
 import { describe, it } from "vitest";
 import { assert } from "riteway/vitest";
 import { ListToolsPayloadSchema, renderCatalog } from "../src/catalog-render.ts";
-import { BASE_URL, fakeHttp, fixtureTools, makeTree, orbitResponder, TOKEN } from "../src/test-support.ts";
+import {
+	BASE_URL,
+	fakeHttp,
+	fixtureTools,
+	makeTree,
+	orbitResponder,
+	TOKEN,
+} from "../src/test-support.ts";
 import { runCatalogSync } from "./catalog-sync.ts";
 
 const fixture = Schema.decodeUnknownSync(ListToolsPayloadSchema)(fixtureTools);
@@ -16,7 +23,7 @@ describe("runCatalogSync()", () => {
 			...fixture,
 			tools: [
 				...fixture.tools.filter((tool) => tool.name !== "delete_task"),
-				{ ...fixture.tools[0], name: "legacy_op" },
+				...fixture.tools.slice(0, 1).map((tool) => ({ ...tool, name: "legacy_op" })),
 			],
 		};
 		await Bun.write(target, renderCatalog(stale));

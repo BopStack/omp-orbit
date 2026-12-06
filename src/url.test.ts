@@ -24,7 +24,9 @@ describe("parseOrbitUrl()", () => {
 			given: "orbit://tasks with project, query, limit, cursor, milestone, cycle and parent",
 			should: "return the tasks route with those values and limit 5",
 			actual: [
-				routeOf("orbit://tasks?project=ENG&query=login&limit=5&cursor=c1&milestone=m1&cycle=y1&parent=BOPSTACK-1"),
+				routeOf(
+					"orbit://tasks?project=ENG&query=login&limit=5&cursor=c1&milestone=m1&cycle=y1&parent=BOPSTACK-1",
+				),
 				routeOf("orbit://tasks"),
 			],
 			expected: [
@@ -62,7 +64,8 @@ describe("parseOrbitUrl()", () => {
 
 	it("AC-7.2 given docs, doc, db and db rows forms: should parse each with its defaults", () => {
 		assert({
-			given: "orbit://docs?project=ENG, orbit://doc/d1, orbit://db/x1 and orbit://db/x1/rows?view=v&limit=10&cursor=c",
+			given:
+				"orbit://docs?project=ENG, orbit://doc/d1, orbit://db/x1 and orbit://db/x1/rows?view=v&limit=10&cursor=c",
 			should: "return docs, doc, database and rows routes; rows default limit 50",
 			actual: [
 				routeOf("orbit://docs?project=ENG"),
@@ -97,7 +100,9 @@ describe("parseOrbitUrl()", () => {
 		assert({
 			given: "six invalid orbit:// URLs",
 			should: "fail each with a message that includes the usage line",
-			actual: messages.map((message) => message !== "parsed" && message.includes("orbit://tasks?project=")),
+			actual: messages.map(
+				(message) => message !== "parsed" && message.includes("orbit://tasks?project="),
+			),
 			expected: bad.map(() => true),
 		});
 	});

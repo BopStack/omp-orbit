@@ -2,7 +2,8 @@ import { describe, it } from "vitest";
 import { assert } from "riteway/vitest";
 import { approvalFor, type ApprovalDecision } from "./approval.ts";
 
-const reasonOf = (decision: ApprovalDecision): string => (typeof decision === "string" ? "" : (decision.reason ?? ""));
+const reasonOf = (decision: ApprovalDecision): string =>
+	typeof decision === "string" ? "" : (decision.reason ?? "");
 
 describe("approvalFor()", () => {
 	it("AC-6.1 given a read-only op or help: should return the read tier", () => {
@@ -28,24 +29,38 @@ describe("approvalFor()", () => {
 		assert({
 			given: "update_task (destructiveHint)",
 			should: "return tier write with override true and a reason naming update_task",
-			actual: [typeof decision === "string" ? undefined : decision.tier, typeof decision === "string" ? undefined : decision.override, reasonOf(decision).includes("update_task")],
+			actual: [
+				typeof decision === "string" ? undefined : decision.tier,
+				typeof decision === "string" ? undefined : decision.override,
+				reasonOf(decision).includes("update_task"),
+			],
 			expected: ["write", true, true],
 		});
 	});
 
 	it("AC-6.3 given delete_task with permanent true: should state that the deletion is permanent and irreversible", () => {
-		const reason = reasonOf(approvalFor({ op: "delete_task", task_id: "X", expected_version: 1, permanent: true }));
+		const reason = reasonOf(
+			approvalFor({ op: "delete_task", task_id: "X", expected_version: 1, permanent: true }),
+		);
 		assert({
 			given: "delete_task with permanent true",
 			should: "give a reason that states the deletion is permanent",
-			actual: [reason.includes("delete_task"), reason.includes("permanent"), reason.includes("irreversible")],
+			actual: [
+				reason.includes("delete_task"),
+				reason.includes("permanent"),
+				reason.includes("irreversible"),
+			],
 			expected: [true, true, true],
 		});
 	});
 
 	it("AC-6.3 given delete_database_property and trash_database_rows: should state irreversible and trash effects", () => {
-		const property = reasonOf(approvalFor({ op: "delete_database_property", database_id: "d", property: "p" }));
-		const rows = reasonOf(approvalFor({ op: "trash_database_rows", database_id: "d", row_ids: ["r"] }));
+		const property = reasonOf(
+			approvalFor({ op: "delete_database_property", database_id: "d", property: "p" }),
+		);
+		const rows = reasonOf(
+			approvalFor({ op: "trash_database_rows", database_id: "d", row_ids: ["r"] }),
+		);
 		assert({
 			given: "delete_database_property and trash_database_rows",
 			should: "state irreversible for the property and trash for the rows",
@@ -58,7 +73,12 @@ describe("approvalFor()", () => {
 		assert({
 			given: "undefined args, an empty object, an unknown op and a string",
 			should: "return exec for each",
-			actual: [approvalFor(undefined), approvalFor({}), approvalFor({ op: "not_an_op" }), approvalFor("get_task")],
+			actual: [
+				approvalFor(undefined),
+				approvalFor({}),
+				approvalFor({ op: "not_an_op" }),
+				approvalFor("get_task"),
+			],
 			expected: ["exec", "exec", "exec", "exec"],
 		});
 	});

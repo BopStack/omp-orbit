@@ -35,8 +35,10 @@ describe("renderTask()", () => {
 	it("AC-7.3 given a task with metadata and comments: should render the heading, name bullets, description and comments", () => {
 		const markdown = renderTask(task);
 		assert({
-			given: "a task with status, labels, assignees, parent, milestone, cycle, estimate, due, dates, url, version and comments",
-			should: "start with '# <identifier>: <title>' and show each metadata value, the description and the comments",
+			given:
+				"a task with status, labels, assignees, parent, milestone, cycle, estimate, due, dates, url, version and comments",
+			should:
+				"start with '# <identifier>: <title>' and show each metadata value, the description and the comments",
 			actual: [
 				markdown.startsWith("# BOPSTACK-10: Fix login\n"),
 				markdown.includes("- **Status:** In progress"),
@@ -61,10 +63,21 @@ describe("renderTask()", () => {
 	});
 
 	it("AC-7.3 given comments hidden (undefined) and no optional fields: should omit the comments section and optional bullets", () => {
-		const markdown = renderTask({ ...task, comments: undefined, parent: undefined, milestoneId: undefined, cycleId: undefined, estimate: undefined, dueAt: undefined, labels: [], assignees: [] });
+		const markdown = renderTask({
+			...task,
+			comments: undefined,
+			parent: undefined,
+			milestoneId: undefined,
+			cycleId: undefined,
+			estimate: undefined,
+			dueAt: undefined,
+			labels: [],
+			assignees: [],
+		});
 		assert({
 			given: "a task rendered with comments hidden and no optional metadata",
-			should: "omit the Comments section, Parent, Milestone, Cycle, Estimate, Due, Labels and Assignees",
+			should:
+				"omit the Comments section, Parent, Milestone, Cycle, Estimate, Due, Labels and Assignees",
 			actual: [
 				markdown.includes("## Comments"),
 				markdown.includes("Parent"),
@@ -83,12 +96,21 @@ describe("renderTask()", () => {
 describe("renderTaskList()", () => {
 	it("AC-7.4 given rows and a next page URL: should render the table and a trailing next-page line", () => {
 		const markdown = renderTaskList({
-			rows: [{ identifier: "ENG-1", title: "A | B", status: "Todo", priority: "low", updated: "2026-12-01" }],
+			rows: [
+				{
+					identifier: "ENG-1",
+					title: "A | B",
+					status: "Todo",
+					priority: "low",
+					updated: "2026-12-01",
+				},
+			],
 			nextUrl: "orbit://tasks?project=ENG&cursor=c2",
 		});
 		assert({
 			given: "one row whose title has a pipe, and a next cursor",
-			should: "render the identifier | title | status | priority | updated table, escape the pipe, and end with the next URL",
+			should:
+				"render the identifier | title | status | priority | updated table, escape the pipe, and end with the next URL",
 			actual: [
 				markdown.includes("| identifier | title | status | priority | updated |"),
 				markdown.includes("| ENG-1 | A \\| B | Todo | low | 2026-12-01 |"),
@@ -113,7 +135,8 @@ describe("renderDoc()", () => {
 		});
 		assert({
 			given: "a page doc with markdown containing a list and a code fence",
-			should: "start with '# Plan', list id, kind, version, updated_at and URL, and include the markdown verbatim",
+			should:
+				"start with '# Plan', list id, kind, version, updated_at and URL, and include the markdown verbatim",
 			actual: [
 				rendered.startsWith("# Plan\n"),
 				rendered.includes("- **ID:** d1"),
@@ -138,7 +161,8 @@ describe("renderDocsTree()", () => {
 		]);
 		assert({
 			given: "a root page with two children and a database at the top level",
-			should: "list roots then children indented by two spaces, with orbit://doc or orbit://db links",
+			should:
+				"list roots then children indented by two spaces, with orbit://doc or orbit://db links",
 			actual: markdown.split("\n"),
 			expected: [
 				"- Root — orbit://doc/root",
@@ -164,7 +188,8 @@ describe("renderDatabase() and renderRows()", () => {
 		});
 		assert({
 			given: "a database with a select property, a date property, one view and 12 rows",
-			should: "render the title, properties (name, type, options), views (id, name, type) and the row count",
+			should:
+				"render the title, properties (name, type, options), views (id, name, type) and the row count",
 			actual: [
 				markdown.startsWith("# Bugs\n"),
 				markdown.includes("- **Rows:** 12"),
@@ -186,7 +211,10 @@ describe("renderDatabase() and renderRows()", () => {
 					title: "Crash",
 					values: {
 						Status: { id: "s1", name: "Todo" },
-						Owner: [{ id: "u1", name: "Ana" }, { id: "u2", name: "Bo" }],
+						Owner: [
+							{ id: "u1", name: "Ana" },
+							{ id: "u2", name: "Bo" },
+						],
 						Tags: ["a", "b"],
 						Span: { start: "2026-12-01", end: "2026-12-03" },
 						Done: null,
@@ -196,8 +224,10 @@ describe("renderDatabase() and renderRows()", () => {
 			nextUrl: "orbit://db/x1/rows?view=v1&limit=50&cursor=c2",
 		});
 		assert({
-			given: "a row whose values are a reference, a list of references, arrays, a date range and null",
-			should: "render names, joined arrays, 'start → end' ranges and empty cells, then the next URL",
+			given:
+				"a row whose values are a reference, a list of references, arrays, a date range and null",
+			should:
+				"render names, joined arrays, 'start → end' ranges and empty cells, then the next URL",
 			actual: [
 				markdown.includes("| title | Status | Owner | Tags | Span | Done |"),
 				markdown.includes("| Crash | Todo | Ana, Bo | a, b | 2026-12-01 → 2026-12-03 |  |"),

@@ -1,17 +1,22 @@
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import * as typebox from "@oh-my-pi/omptype/typebox";
 import { describe, it, vi } from "vitest";
 import { assert } from "riteway/vitest";
 import extension, { registerOrbit } from "./extension.ts";
 import { BASE_URL, fakeHttp, orbitResponder, TOKEN } from "./test-support.ts";
 
-type Registered = { readonly name: string; readonly label: string; readonly loadMode: string };
+type Host = Pick<ExtensionAPI, "registerTool" | "typebox">;
+type Tool = Parameters<Host["registerTool"]>[0];
+type Registered = Pick<Tool, "name" | "label" | "loadMode">;
 
+// A minimal host: only the members registerOrbit touches, typed against the real Pick. No casts.
 const fakePi = () => {
 	const tools: Registered[] = [];
-	const pi = {
-		registerTool: (tool: Registered) => {
-			tools.push(tool);
+	const pi: Host = {
+		registerTool: (tool) => {
+			tools.push({ name: tool.name, label: tool.label, loadMode: tool.loadMode });
 		},
-		typebox: { Unsafe: (schema: unknown) => schema },
+		typebox,
 	};
 	return { pi, tools };
 };
@@ -48,7 +53,10 @@ describe("registerOrbit()", () => {
 	it("AC-7.1 given the internal-urls module loads: should register the orbit scheme handler with the router", async () => {
 		const { pi } = fakePi();
 		const router = fakeRouter();
-		await registerOrbit(pi, { importInternalUrls: router.importInternalUrls, env: { ORBIT_TOKEN: TOKEN } });
+		await registerOrbit(pi, {
+			importInternalUrls: router.importInternalUrls,
+			env: { ORBIT_TOKEN: TOKEN },
+		});
 		assert({
 			given: "a router that accepts registrations",
 			should: "register one handler whose scheme is orbit",

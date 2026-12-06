@@ -6,7 +6,9 @@ import { mergedParameters, OP_NAMES } from "./params.ts";
 type Schema = Readonly<Record<string, unknown>>;
 const properties = (schema: Schema): Readonly<Record<string, Schema>> => {
 	const value = schema["properties"];
-	return typeof value === "object" && value !== null ? (value as Readonly<Record<string, Schema>>) : {};
+	return typeof value === "object" && value !== null
+		? (value as Readonly<Record<string, Schema>>)
+		: {};
 };
 
 const params = mergedParameters(catalog);
@@ -17,7 +19,12 @@ describe("mergedParameters()", () => {
 		assert({
 			given: "the merged parameter schema of the 34-tool catalog",
 			should: "require op, forbid additional properties and offer op/about at top level",
-			actual: [params["type"], params["required"], params["additionalProperties"], "about" in merged],
+			actual: [
+				params["type"],
+				params["required"],
+				params["additionalProperties"],
+				"about" in merged,
+			],
 			expected: ["object", ["op"], false, true],
 		});
 	});
@@ -27,8 +34,10 @@ describe("mergedParameters()", () => {
 		assert({
 			given: "the op property",
 			should: "enumerate the 34 catalog ops and help, and nothing else",
-			actual: [...(Array.isArray(opEnum) ? opEnum : [])].sort(),
-			expected: [...OP_NAMES, "help"].sort(),
+			actual: [...(Array.isArray(opEnum) ? opEnum : [])].sort((a, b) =>
+				String(a).localeCompare(String(b)),
+			),
+			expected: [...OP_NAMES, "help"].sort((a, b) => a.localeCompare(b)),
 		});
 	});
 
@@ -49,10 +58,14 @@ describe("mergedParameters()", () => {
 
 	it("AC-4.2 given a property that some ops allow null: should be nullable in the merged schema", () => {
 		assert({
-			given: "recurrence (nullable in update_task) and estimate (integer or null in create_task)",
+			given:
+				"recurrence (nullable in update_task), estimate (integer or null in create_task) and title (null allowed by update_task)",
 			should: "allow null alongside the non-null type",
 			actual: [merged["estimate"]?.["type"], merged["title"]?.["type"]],
-			expected: [["integer", "null"], "string"],
+			expected: [
+				["integer", "null"],
+				["string", "null"],
+			],
 		});
 	});
 
@@ -61,14 +74,30 @@ describe("mergedParameters()", () => {
 			{
 				name: "a",
 				description: "first",
-				inputSchema: { type: "object", properties: { x: { type: "string", description: "from a" } } },
-				annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+				inputSchema: {
+					type: "object",
+					properties: { x: { type: "string", description: "from a" } },
+				},
+				annotations: {
+					readOnlyHint: true,
+					destructiveHint: false,
+					idempotentHint: true,
+					openWorldHint: false,
+				},
 			},
 			{
 				name: "b",
 				description: "second",
-				inputSchema: { type: "object", properties: { x: { type: "integer", description: "from b" } } },
-				annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+				inputSchema: {
+					type: "object",
+					properties: { x: { type: "integer", description: "from b" } },
+				},
+				annotations: {
+					readOnlyHint: true,
+					destructiveHint: false,
+					idempotentHint: true,
+					openWorldHint: false,
+				},
 			},
 		]);
 		const x = properties(disagree)["x"];
