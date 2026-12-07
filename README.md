@@ -28,7 +28,17 @@ It plays the same role for Orbit that omp's built-in `github` tool and `issue://
 
 ## Quick start
 
-You need [Bun](https://bun.sh), omp 19.4.1 or newer, and an Orbit API token.
+You need omp 19.4.1 or newer and an Orbit API token ([how to get one](#getting-an-orbit-token)).
+
+**From npm** (recommended):
+
+```sh
+omp plugin install omp-orbit
+```
+
+Then give it your token: either export `ORBIT_TOKEN` before starting omp, or put `ORBIT_TOKEN=…` in a `.env` file in your project folder or any folder above it (see [Configuration](#configuration)).
+
+**From source** (to hack on it), with [Bun](https://bun.sh):
 
 ```sh
 git clone git@github.com:BopStack/omp-orbit.git
@@ -37,7 +47,7 @@ bun install
 cp .env.example .env     # then put your token in ORBIT_TOKEN
 ```
 
-Load the extension into omp, using one of these:
+and load it in one of these ways:
 
 | How | When to use it |
 | --- | --- |
@@ -267,6 +277,24 @@ bun run catalog:sync
 ```
 
 It prints which operations were added or removed and rewrites `src/catalog.ts` and `test/fixtures/tools-list.json`. Don't edit `src/catalog.ts` by hand. Update the operation tables in this README to match.
+
+### Releasing to npm
+
+Releases are published by GitHub Actions (`.github/workflows/publish.yml`) when a version tag is pushed. The workflow runs `bun run check`, verifies the tag equals the `package.json` version, packs with Bun and publishes with npm, with a [provenance](https://docs.npmjs.com/generating-provenance-statements) attestation.
+
+```sh
+# bump "version" in package.json (e.g. 0.2.0), commit, then:
+git tag v0.2.0
+git push origin main v0.2.0
+```
+
+Running the workflow by hand (Actions → Publish to npm → Run workflow) does everything except the real upload: it stops at `npm publish --dry-run`.
+
+**One-time setup.**
+
+1. First release: npm only lets you configure trusted publishing for a package that exists, so the first publish uses a token. Create a granular npm access token with publish rights and save it as the repository secret `NPM_TOKEN` (Settings → Secrets and variables → Actions).
+2. Then, on npmjs.com → `omp-orbit` → Settings → Trusted publishing, add GitHub Actions with organisation `BopStack`, repository `omp-orbit`, workflow `publish.yml`, and allow `npm publish`.
+3. Delete the `NPM_TOKEN` secret and revoke the token. From then on releases authenticate with short-lived OIDC credentials only. Optionally set the package's publishing access to *Require two-factor authentication and disallow tokens*.
 
 ## How it works
 

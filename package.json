@@ -4,6 +4,13 @@
 	"private": false,
 	"description": "Oh My Pi extension for Orbit: one `orbit` tool with every Orbit MCP op, and the `orbit://` URL scheme.",
 	"license": "MIT",
+	"keywords": ["omp", "oh-my-pi", "orbit", "mcp", "extension", "effect"],
+	"homepage": "https://github.com/BopStack/omp-orbit#readme",
+	"bugs": "https://github.com/BopStack/omp-orbit/issues",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/BopStack/omp-orbit.git"
+	},
 	"type": "module",
 	"packageManager": "bun@1.4.0",
 	"omp": {
@@ -12,7 +19,10 @@
 	"exports": {
 		".": "./src/extension.ts"
 	},
-	"files": ["src", "scripts", "README.md", "LICENSE"],
+	"files": ["src", "!src/**/*.test.ts", "!src/test-support.ts", "README.md", "LICENSE"],
+	"publishConfig": {
+		"access": "public"
+	},
 	"scripts": {
 		"prepare": "effect-tsrs patch --oxlint",
 		"format": "biome format --write .",
