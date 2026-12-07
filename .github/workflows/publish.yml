@@ -42,7 +42,6 @@ jobs:
           package-manager-cache: false
       - name: npm CLI with trusted publishing (>= 11.5.1)
         run: npm install --global npm@^11.5.1
-      - run: bun install --frozen-lockfile
 
       - name: Tag matches package.json version
         if: github.ref_type == 'tag'
@@ -54,9 +53,10 @@ jobs:
           fi
 
       - name: Pack
+        # Sources ship as-is (no build), so packing needs no install; the `prepare` script is a dev-only lint patch.
         run: |
           mkdir -p dist
-          bun pm pack --destination dist
+          bun pm pack --ignore-scripts --destination dist
           ls -l dist
 
       - name: Publish
