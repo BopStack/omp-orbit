@@ -583,9 +583,13 @@ const rowsView = (route: Extract<OrbitRoute, { kind: "rows" }>): ViewEffect =>
 						["limit", route.limit],
 						["cursor", page.next_cursor],
 					])}`;
+		const titleProperty = database.properties.find((property) => property.type === "title");
 		const content = renderRows({
 			title: database.title,
-			columns: database.properties.map((property) => property.name),
+			titleColumn: titleProperty?.name ?? "title",
+			columns: database.properties
+				.filter((property) => property.type !== "title")
+				.map((property) => property.name),
 			rows: page.items.map((row) => ({ title: row.title, values: row.values ?? {} })),
 			nextUrl: next,
 		});

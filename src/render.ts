@@ -125,7 +125,7 @@ export const renderTaskList = (view: {
 };
 
 export const renderDoc = (doc: RenderedDoc): string => {
-	const head = [
+	return [
 		`# ${doc.title}`,
 		"",
 		bullets([
@@ -136,8 +136,8 @@ export const renderDoc = (doc: RenderedDoc): string => {
 			bullet("URL", doc.webUrl),
 		]),
 		"",
+		doc.markdown,
 	].join("\n");
-	return `${head}${doc.markdown}`;
 };
 
 export const renderDocsTree = (nodes: ReadonlyArray<DocTreeNode>): string => {
@@ -189,6 +189,13 @@ export const renderDatabase = (database: {
 	].join("\n");
 };
 
+/** A date range: `start → end` when both are set; a lone start, or `→ end` for a lone end; else empty. */
+const dateRange = (start: string, end: string): string => {
+	if (start !== "" && end !== "") return `${start} → ${end}`;
+	if (start !== "") return start;
+	return end === "" ? "" : `→ ${end}`;
+};
+
 const cellValue = (value: unknown): string => {
 	if (value === null || value === undefined) return "";
 	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
@@ -197,7 +204,7 @@ const cellValue = (value: unknown): string => {
 	if (typeof value === "object") {
 		const record = value as Record<string, unknown>;
 		if ("start" in record || "end" in record) {
-			return `${cellValue(record["start"])} → ${cellValue(record["end"])}`;
+			return dateRange(cellValue(record["start"]), cellValue(record["end"]));
 		}
 		if ("name" in record) return cellValue(record["name"]);
 		if ("title" in record) return cellValue(record["title"]);
@@ -208,6 +215,8 @@ const cellValue = (value: unknown): string => {
 
 export const renderRows = (view: {
 	readonly title: string;
+	/** Header of the first column: the name of the database's title-type property. */
+	readonly titleColumn: string;
 	readonly columns: ReadonlyArray<string>;
 	readonly rows: ReadonlyArray<{
 		readonly title: string;
@@ -216,7 +225,7 @@ export const renderRows = (view: {
 	readonly nextUrl?: string;
 }): string => {
 	const body = table(
-		["title", ...view.columns],
+		[view.titleColumn, ...view.columns],
 		view.rows.map((row) => [
 			row.title,
 			...view.columns.map((column) => cellValue(row.values[column])),
