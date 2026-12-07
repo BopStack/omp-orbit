@@ -149,6 +149,25 @@ describe("renderDoc()", () => {
 			expected: [true, true, true, true, true, true, true],
 		});
 	});
+
+	it("AC-7.5 given a doc whose markdown starts with a heading: should put exactly one blank line between the meta bullets and the body", () => {
+		const rendered = renderDoc({
+			id: "d1",
+			title: "Plan",
+			kind: "page",
+			version: 3,
+			updatedAt: "2026-12-02T10:00:00Z",
+			webUrl: "https://orbit.test/docs/d1",
+			markdown: "# Body\n\nText.",
+		});
+		assert({
+			given: "a doc whose markdown is '# Body' followed by a paragraph",
+			should: "render the title, the meta bullets, one blank line, then the body verbatim",
+			actual: rendered,
+			expected:
+				"# Plan\n\n- **ID:** d1\n- **Kind:** page\n- **Version:** 3\n- **Updated:** 2026-12-02T10:00:00Z\n- **URL:** https://orbit.test/docs/d1\n\n# Body\n\nText.",
+		});
+	});
 });
 
 describe("renderDocsTree()", () => {
@@ -205,6 +224,7 @@ describe("renderDatabase() and renderRows()", () => {
 	it("AC-7.7 given rows with arrays, references, ranges and nulls: should stringify each value and link the next page", () => {
 		const markdown = renderRows({
 			title: "Bugs",
+			titleColumn: "title",
 			columns: ["Status", "Owner", "Tags", "Span", "Done"],
 			rows: [
 				{
@@ -234,6 +254,46 @@ describe("renderDatabase() and renderRows()", () => {
 				markdown.trimEnd().endsWith("Next page: orbit://db/x1/rows?view=v1&limit=50&cursor=c2"),
 			],
 			expected: [true, true, true],
+		});
+	});
+
+	it("AC-7.7 given a title-type property named 'description': should head the first column with that name, once, and not repeat it as a column", () => {
+		const markdown = renderRows({
+			title: "Bugs",
+			titleColumn: "description",
+			columns: ["Status"],
+			rows: [{ title: "Crash", values: { Status: { id: "s1", name: "Todo" } } }],
+		});
+		assert({
+			given: "a title-type property named 'description' and one select column",
+			should: "head the table '| description | Status |' with the row title under it",
+			actual: markdown.split("\n").slice(2, 5),
+			expected: ["| description | Status |", "| --- | --- |", "| Crash | Todo |"],
+		});
+	});
+
+	it("AC-7.7 given date ranges with a missing start or end: should render the start alone, '→ end', 'start → end', or an empty cell", () => {
+		const markdown = renderRows({
+			title: "Bugs",
+			titleColumn: "title",
+			columns: ["Open", "Close", "Span", "Blank"],
+			rows: [
+				{
+					title: "Crash",
+					values: {
+						Open: { start: "2026-11-20", end: null },
+						Close: { start: null, end: "2026-11-25" },
+						Span: { start: "2026-12-01", end: "2026-12-03" },
+						Blank: { start: null, end: null },
+					},
+				},
+			],
+		});
+		assert({
+			given: "date ranges with a null end, a null start, both dates, and neither",
+			should: "render '2026-11-20', '→ 2026-11-25', '2026-12-01 → 2026-12-03' and an empty cell",
+			actual: markdown.split("\n")[4],
+			expected: "| Crash | 2026-11-20 | → 2026-11-25 | 2026-12-01 → 2026-12-03 |  |",
 		});
 	});
 });

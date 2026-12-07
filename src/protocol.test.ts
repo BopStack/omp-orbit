@@ -404,6 +404,58 @@ describe("orbit:// handler", () => {
 		});
 	});
 
+	it("AC-7.7 given a title-type property named 'description': should head the first column 'description' once and show the row title under it", async () => {
+		const { handler } = await setup({
+			get_database: () =>
+				reply({
+					id: "x1",
+					title: "Bugs",
+					row_count: 1,
+					properties: [
+						{ id: "pr0", name: "description", type: "title" },
+						{ id: "pr1", name: "Status", type: "select", config: { options: [{ name: "Todo" }] } },
+					],
+				}),
+			query_database: () =>
+				reply({
+					items: [{ id: "r1", title: "Crash", values: { Status: { id: "o1", name: "Todo" } } }],
+					next_cursor: null,
+				}),
+		});
+		const rows = await handler.resolve(internal("orbit://db/x1/rows"));
+		assert({
+			given: "a database whose title-type property is 'description', with one select column",
+			should: "render '| description | Status |' with no second 'description' column",
+			actual: rows.content.split("\n").slice(2, 5),
+			expected: ["| description | Status |", "| --- | --- |", "| Crash | Todo |"],
+		});
+	});
+
+	it("AC-7.7 given a database with no title-type property: should head the first column 'title'", async () => {
+		const { handler } = await setup({
+			get_database: () =>
+				reply({
+					id: "x1",
+					title: "Bugs",
+					properties: [
+						{ id: "pr1", name: "Status", type: "select", config: { options: [{ name: "Todo" }] } },
+					],
+				}),
+			query_database: () =>
+				reply({
+					items: [{ id: "r1", title: "Crash", values: { Status: { id: "o1", name: "Todo" } } }],
+					next_cursor: null,
+				}),
+		});
+		const rows = await handler.resolve(internal("orbit://db/x1/rows"));
+		assert({
+			given: "a database with a select property and no title-type property",
+			should: "fall back to the header '| title | Status |'",
+			actual: rows.content.split("\n").slice(2, 5),
+			expected: ["| title | Status |", "| --- | --- |", "| Crash | Todo |"],
+		});
+	});
+
 	it("AC-7.8 given orbit://me and orbit://projects: should render the account and the project table", async () => {
 		const { handler } = await setup({
 			get_me: () =>
